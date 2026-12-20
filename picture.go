@@ -398,7 +398,7 @@ func (c *client) RenderCreateAnimCursor(q *proto.RenderCreateAnimCursorRequest) 
 	}
 
 	cu := *first
-	cu.id, cu.shape = q.Cid, nil
+	cu.id, cu.shape, cu.name, cu.serial = q.Cid, nil, proto.AtomNone, 0
 	s.res[uint32(cu.id)] = &cu
 
 	return nil

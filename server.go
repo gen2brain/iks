@@ -46,34 +46,38 @@ type Config struct {
 }
 
 type Server struct {
-	mu       sync.Mutex
-	grab     *sync.Cond
-	grabber  *client
-	cfg      Config
-	start    time.Time
-	clients  [maxClients]*client
-	res      map[uint32]any
-	atoms    []string
-	atomIDs  map[string]proto.Atom
-	root     *window
-	sels     map[proto.Atom]*selection
-	focus    focus
-	saver    proto.GetScreenSaverReply
-	pointer  struct{ x, y int16 }
-	closed   bool
-	fb       canvas
-	pixels   int64
-	faces    map[string]*face
-	fontList []fontName
-	fixed    *font
-	keys     keyboard
-	mouse    pointerControl
-	in       inputState
-	dirty    bool
-	damage   rect
-	updates  chan struct{}
-	arrow    *cursor
-	shown    *cursor
+	mu          sync.Mutex
+	grab        *sync.Cond
+	grabber     *client
+	cfg         Config
+	start       time.Time
+	clients     [maxClients]*client
+	res         map[uint32]any
+	atoms       []string
+	atomIDs     map[string]proto.Atom
+	root        *window
+	sels        map[proto.Atom]*selection
+	selWatch    []selectionWatch
+	cursorWatch []cursorWatch
+	hides       []*client
+	serials     uint32
+	focus       focus
+	saver       proto.GetScreenSaverReply
+	pointer     struct{ x, y int16 }
+	closed      bool
+	fb          canvas
+	pixels      int64
+	faces       map[string]*face
+	fontList    []fontName
+	fixed       *font
+	keys        keyboard
+	mouse       pointerControl
+	in          inputState
+	dirty       bool
+	damage      rect
+	updates     chan struct{}
+	arrow       *cursor
+	shown       *cursor
 }
 
 func New(cfg Config) *Server {
@@ -373,8 +377,11 @@ func (s *Server) remove(c *client) {
 		s.grab.Broadcast()
 	}
 
-	for _, sel := range s.sels {
+	s.unwatch(c, nil)
+
+	for atom, sel := range s.sels {
 		if sel.client == c {
+			s.selectionNotify(atom, sel, proto.XFixesSelectionEventSelectionClientClose)
 			sel.client, sel.owner = nil, nil
 		}
 	}

@@ -59,6 +59,10 @@ func fix(rng *rand.Rand, v any) {
 		m.KeycodesPerModifier, m.Keycodes = 2, make([]Keycode, 16)
 	case *RenderAddGlyphsRequest:
 		m.Glyphs, m.Data = make([]RenderGlyphinfo, len(m.Glyphids)), data
+	case *XFixesGetCursorImageReply:
+		m.Width, m.Height = uint16(len(m.CursorImage)), 1
+	case *XFixesGetCursorImageAndNameReply:
+		m.Width, m.Height = uint16(len(m.CursorImage)), 1
 	case *RenderCreateLinearGradientRequest:
 		m.Colors = make([]RenderColor, len(m.Stops))
 	case *RenderCreateRadialGradientRequest:
@@ -85,6 +89,7 @@ var protocols = []protocol{
 	{"XC-MISC", true, NewXCMiscRequest, NewXCMiscReply, NewXCMiscEvent, XCMiscRequestName, 3, 3, 0},
 	{"SHAPE", true, NewShapeRequest, NewShapeReply, NewShapeEvent, ShapeRequestName, 9, 4, 1},
 	{"RENDER", true, NewRenderRequest, NewRenderReply, NewRenderEvent, RenderRequestName, 31, 4, 0},
+	{"XFIXES", true, NewXFixesRequest, NewXFixesReply, NewXFixesEvent, XFixesRequestName, 35, 6, 2},
 }
 
 func TestRequests(t *testing.T) {

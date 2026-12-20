@@ -55,6 +55,8 @@ func (c *client) SetSelectionOwner(q *proto.SetSelectionOwnerRequest) error {
 		sel.client = nil
 	}
 
+	s.selectionNotify(q.Selection, sel, proto.XFixesSelectionEventSetSelectionOwner)
+
 	return nil
 }
 

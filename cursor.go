@@ -17,6 +17,8 @@ type cursor struct {
 	fg, bg uint32
 	argb   []uint32
 	shape  *CursorImage
+	name   proto.Atom
+	serial uint32
 }
 
 const maxCursorSide = 1024
@@ -247,6 +249,7 @@ func (s *Server) currentCursor() *cursor {
 func (s *Server) refreshCursor() {
 	if cu := s.currentCursor(); cu != s.shown {
 		s.shown = cu
+		s.cursorNotify(cu)
 		s.signal()
 	}
 }
@@ -254,6 +257,10 @@ func (s *Server) refreshCursor() {
 func (s *Server) Cursor() *CursorImage {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if len(s.hides) > 0 {
+		return hiddenCursor
+	}
 
 	cu := s.currentCursor()
 	if cu.shape == nil {

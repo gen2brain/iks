@@ -246,7 +246,7 @@ func (c *testClient) event(want proto.Event) {
 }
 
 func newEvent(code uint8) proto.Event {
-	for _, f := range []func(uint8) proto.Event{proto.NewEvent, proto.NewShapeEvent} {
+	for _, f := range []func(uint8) proto.Event{proto.NewEvent, proto.NewShapeEvent, proto.NewXFixesEvent} {
 		if ev := f(code); ev != nil {
 			return ev
 		}
@@ -1432,7 +1432,7 @@ func (c *testClient) input(want proto.Event) {
 	got := newEvent(p[0] & 0x7f)
 	got.Decode(proto.NewReader(c.order, p))
 
-	for _, name := range []string{"Time", "ServerTime"} {
+	for _, name := range []string{"Time", "ServerTime", "Timestamp", "SelectionTimestamp"} {
 		if f := reflect.ValueOf(got).Elem().FieldByName(name); f.IsValid() {
 			f.SetUint(0)
 		}
@@ -2384,5 +2384,203 @@ func TestOperators(t *testing.T) {
 		if got := operate(tc.op, tc.s, tc.s>>24*0x01010101, tc.d); got != tc.r {
 			t.Errorf("operator %d: %08x on %08x gives %08x, want %08x", tc.op, tc.s, tc.d, got, tc.r)
 		}
+	}
+}
+
+func TestFixes(t *testing.T) {
+	s := New(Config{Width: 20, Height: 20})
+	c := dial(t, s, binary.BigEndian, nil)
+	root := c.setup.Roots[0].Root
+
+	c.fail(&proto.XFixesCreateRegionRequest{Region: proto.XFixesRegion(c.id())}, proto.BadRequest)
+
+	var version proto.XFixesQueryVersionReply
+
+	c.reply(&proto.XFixesQueryVersionRequest{ClientMajorVersion: 6}, &version)
+	if version.MajorVersion != 4 || version.MinorVersion != 0 {
+		t.Fatalf("version %+v", version)
+	}
+
+	c.fail(&proto.XFixesDeletePointerBarrierRequest{Barrier: 1}, proto.BadRequest)
+
+	region := func(rects ...proto.Rectangle) proto.XFixesRegion {
+		id := proto.XFixesRegion(c.id())
+		c.ok(&proto.XFixesCreateRegionRequest{Region: id, Rectangles: rects})
+
+		return id
+	}
+
+	fetch := func(what string, id proto.XFixesRegion, extents proto.Rectangle, want ...proto.Rectangle) {
+		t.Helper()
+
+		var reply proto.XFixesFetchRegionReply
+
+		c.reply(&proto.XFixesFetchRegionRequest{Region: id}, &reply)
+		if reply.Extents != extents || !slices.Equal(reply.Rectangles, want) {
+			t.Fatalf("%s: extents %+v, rectangles %+v", what, reply.Extents, reply.Rectangles)
+		}
+	}
+
+	a := region(proto.Rectangle{Width: 4, Height: 4})
+	b := region(proto.Rectangle{X: 2, Y: 2, Width: 4, Height: 4})
+	out := region()
+
+	c.ok(&proto.XFixesUnionRegionRequest{Source1: a, Source2: b, Destination: out})
+	fetch("union", out, proto.Rectangle{Width: 6, Height: 6},
+		proto.Rectangle{Width: 4, Height: 2}, proto.Rectangle{Y: 2, Width: 6, Height: 2}, proto.Rectangle{X: 2, Y: 4, Width: 4, Height: 2})
+	c.ok(&proto.XFixesIntersectRegionRequest{Source1: a, Source2: b, Destination: out})
+	fetch("intersection", out, proto.Rectangle{X: 2, Y: 2, Width: 2, Height: 2}, proto.Rectangle{X: 2, Y: 2, Width: 2, Height: 2})
+	c.ok(&proto.XFixesSubtractRegionRequest{Source1: a, Source2: b, Destination: out})
+	fetch("difference", out, proto.Rectangle{Width: 4, Height: 4}, proto.Rectangle{Width: 4, Height: 2}, proto.Rectangle{Y: 2, Width: 2, Height: 2})
+	c.ok(&proto.XFixesRegionExtentsRequest{Source: out, Destination: out})
+	fetch("extents", out, proto.Rectangle{Width: 4, Height: 4}, proto.Rectangle{Width: 4, Height: 4})
+	c.ok(&proto.XFixesInvertRegionRequest{Source: b, Bounds: proto.Rectangle{Width: 6, Height: 3}, Destination: out})
+	fetch("inverse", out, proto.Rectangle{Width: 6, Height: 3}, proto.Rectangle{Width: 6, Height: 2}, proto.Rectangle{Y: 2, Width: 2, Height: 1})
+	c.ok(&proto.XFixesCopyRegionRequest{Source: a, Destination: out})
+	c.ok(&proto.XFixesTranslateRegionRequest{Region: out, Dx: 3, Dy: -1})
+	c.ok(&proto.XFixesExpandRegionRequest{Source: out, Destination: out, Left: 1, Right: 2, Bottom: 1})
+	fetch("expanded", out, proto.Rectangle{X: 2, Y: -1, Width: 7, Height: 5}, proto.Rectangle{X: 2, Y: -1, Width: 7, Height: 5})
+	c.ok(&proto.XFixesSetRegionRequest{Region: out})
+	fetch("empty", out, proto.Rectangle{})
+	c.fail(&proto.XFixesFetchRegionRequest{Region: 77}, proto.XFixesBadRegion)
+
+	w := proto.Window(c.id())
+	c.ok(&proto.CreateWindowRequest{Wid: w, Parent: root, Width: 8, Height: 6, ValueMask: proto.CWBackPixel, BackgroundPixel: 0x111111})
+	c.ok(&proto.MapWindowRequest{Window: w})
+
+	gc := c.gc(proto.Drawable(w), proto.GCForeground, proto.CreateGCRequest{Foreground: 0xffffff})
+	c.fail(&proto.XFixesCreateRegionFromGCRequest{Region: proto.XFixesRegion(c.id()), Gc: gc}, proto.BadImplementation)
+	c.ok(&proto.XFixesSetGCClipRegionRequest{Gc: gc, Region: b, XOrigin: -1})
+	c.ok(&proto.PolyFillRectangleRequest{Drawable: proto.Drawable(w), Gc: gc, Rectangles: []proto.Rectangle{{Width: 8, Height: 6}}})
+
+	colors := map[uint32]byte{0: '.', 0x111111: 'a', 0xffffff: '#'}
+
+	same(t, "clipped by a region", c.picture(proto.Drawable(root), 0, 0, 9, 7, colors), ""+
+		"aaaaaaaa.\n"+
+		"aaaaaaaa.\n"+
+		"a####aaa.\n"+
+		"a####aaa.\n"+
+		"a####aaa.\n"+
+		"a####aaa.\n"+
+		".........")
+
+	fromGC := proto.XFixesRegion(c.id())
+	c.ok(&proto.XFixesCreateRegionFromGCRequest{Region: fromGC, Gc: gc})
+	fetch("from a GC", fromGC, proto.Rectangle{X: 2, Y: 2, Width: 4, Height: 4}, proto.Rectangle{X: 2, Y: 2, Width: 4, Height: 4})
+	c.ok(&proto.XFixesDestroyRegionRequest{Region: fromGC})
+	c.fail(&proto.XFixesDestroyRegionRequest{Region: fromGC}, proto.XFixesBadRegion)
+
+	c.ok(&proto.XFixesSetWindowShapeRegionRequest{Dest: w, DestKind: proto.ShapeSKBounding, XOffset: 1, Region: a})
+
+	fromWindow := proto.XFixesRegion(c.id())
+	c.ok(&proto.XFixesCreateRegionFromWindowRequest{Region: fromWindow, Window: w, Kind: proto.ShapeSKBounding})
+	fetch("from a window", fromWindow, proto.Rectangle{X: 1, Width: 4, Height: 4}, proto.Rectangle{X: 1, Width: 4, Height: 4})
+
+	same(t, "shaped by a region", c.picture(proto.Drawable(root), 0, 0, 9, 5, colors), ""+
+		".aaaa....\n"+
+		".aaaa....\n"+
+		".####....\n"+
+		".####....\n"+
+		".........")
+
+	c.ok(&proto.XFixesSetWindowShapeRegionRequest{Dest: w, DestKind: proto.ShapeSKBounding})
+
+	other := dial(t, s, binary.LittleEndian, nil)
+	owner := other.window(root, 10, 10, 2, 2, 0)
+
+	c.ok(&proto.XFixesSelectSelectionInputRequest{Window: w, Selection: proto.AtomPRIMARY, EventMask: 7})
+	c.ok(&proto.XFixesSelectSelectionInputRequest{Window: w, Selection: proto.AtomSECONDARY, EventMask: proto.XFixesSelectionEventMaskSelectionClientClose})
+	other.ok(&proto.SetSelectionOwnerRequest{Owner: owner, Selection: proto.AtomPRIMARY})
+	c.input(&proto.XFixesSelectionNotifyEvent{Subtype: proto.XFixesSelectionEventSetSelectionOwner, Window: w, Owner: owner, Selection: proto.AtomPRIMARY})
+	other.ok(&proto.SetSelectionOwnerRequest{Owner: owner, Selection: proto.AtomSECONDARY})
+
+	second := other.window(root, 12, 12, 2, 2, 0)
+	other.ok(&proto.SetSelectionOwnerRequest{Owner: second, Selection: proto.AtomPRIMARY})
+	c.input(&proto.XFixesSelectionNotifyEvent{Subtype: proto.XFixesSelectionEventSetSelectionOwner, Window: w, Owner: second, Selection: proto.AtomPRIMARY})
+	other.ok(&proto.DestroyWindowRequest{Window: second})
+	c.input(&proto.XFixesSelectionNotifyEvent{Subtype: proto.XFixesSelectionEventSelectionWindowDestroy, Window: w, Owner: second, Selection: proto.AtomPRIMARY})
+
+	kept := c.window(root, 14, 14, 2, 2, 0)
+	holder := other.window(root, 16, 16, 3, 3, 0)
+	other.ok(&proto.MapWindowRequest{Window: holder})
+	c.ok(&proto.MapWindowRequest{Window: kept})
+	other.ok(&proto.ReparentWindowRequest{Window: kept, Parent: holder})
+	other.fail(&proto.XFixesChangeSaveSetRequest{Window: kept}, proto.BadRequest)
+	other.reply(&proto.XFixesQueryVersionRequest{ClientMajorVersion: 1}, &version)
+
+	if version.MajorVersion != 1 {
+		t.Fatalf("version %+v", version)
+	}
+
+	other.fail(&proto.XFixesCreateRegionRequest{Region: proto.XFixesRegion(other.id())}, proto.BadRequest)
+	other.ok(&proto.XFixesChangeSaveSetRequest{Mode: proto.XFixesSaveSetModeInsert, Target: proto.XFixesSaveSetTargetRoot, Map: proto.XFixesSaveSetMappingUnmap, Window: kept})
+	other.conn.Close()
+	time.Sleep(50 * time.Millisecond)
+
+	c.input(&proto.XFixesSelectionNotifyEvent{Subtype: proto.XFixesSelectionEventSelectionClientClose, Window: w, Owner: owner, Selection: proto.AtomSECONDARY})
+
+	var tree proto.QueryTreeReply
+
+	c.reply(&proto.QueryTreeRequest{Window: kept}, &tree)
+
+	var attrs proto.GetWindowAttributesReply
+
+	c.reply(&proto.GetWindowAttributesRequest{Window: kept}, &attrs)
+
+	if tree.Parent != root || attrs.MapState != proto.MapStateUnmapped {
+		t.Fatalf("saved window: parent %x, map state %d", tree.Parent, attrs.MapState)
+	}
+
+	source := proto.Pixmap(c.id())
+	c.ok(&proto.CreatePixmapRequest{Depth: 1, Pid: source, Drawable: proto.Drawable(root), Width: 2, Height: 1})
+
+	hand, cross := proto.Cursor(c.id()), proto.Cursor(c.id())
+	c.ok(&proto.CreateCursorRequest{Cid: hand, Source: source, ForeRed: 0xffff, X: 1})
+	c.ok(&proto.CreateCursorRequest{Cid: cross, Source: source, BackBlue: 0xffff})
+	c.ok(&proto.XFixesSetCursorNameRequest{Cursor: hand, Name: "hand"})
+
+	var name proto.XFixesGetCursorNameReply
+
+	c.reply(&proto.XFixesGetCursorNameRequest{Cursor: hand}, &name)
+	if name.Name != "hand" || name.Atom != c.atom("hand") {
+		t.Fatalf("cursor name %+v", name)
+	}
+
+	s.Motion(19, 19)
+	c.ok(&proto.XFixesSelectCursorInputRequest{Window: w, EventMask: proto.XFixesCursorNotifyMaskDisplayCursor})
+	c.ok(&proto.ChangeWindowAttributesRequest{Window: w, ValueMask: proto.CWCursor, Cursor: hand})
+	s.Motion(3, 3)
+	c.sync()
+
+	var image proto.XFixesGetCursorImageAndNameReply
+
+	c.reply(&proto.XFixesGetCursorImageAndNameRequest{}, &image)
+	if image.X != 3 || image.Y != 3 || image.Width != 2 || image.Height != 1 || image.Xhot != 1 || image.Name != "hand" ||
+		!slices.Equal(image.CursorImage, []uint32{0xff000000, 0xff000000}) {
+		t.Fatalf("cursor image %+v", image)
+	}
+
+	c.input(&proto.XFixesCursorNotifyEvent{Window: w, CursorSerial: image.CursorSerial, Name: name.Atom})
+	c.ok(&proto.XFixesChangeCursorByNameRequest{Src: cross, Name: "hand"})
+
+	var plain proto.XFixesGetCursorImageReply
+
+	c.reply(&proto.XFixesGetCursorImageRequest{}, &plain)
+	if plain.Xhot != 0 || plain.CursorSerial == image.CursorSerial || !slices.Equal(plain.CursorImage, []uint32{0xff0000ff, 0xff0000ff}) {
+		t.Fatalf("changed cursor image %+v", plain)
+	}
+
+	c.input(&proto.XFixesCursorNotifyEvent{Window: w, CursorSerial: plain.CursorSerial, Name: name.Atom})
+	c.fail(&proto.XFixesShowCursorRequest{Window: root}, proto.BadMatch)
+	c.ok(&proto.XFixesHideCursorRequest{Window: root})
+
+	if cu := s.Cursor(); cu.Width != 0 || len(cu.Pix) != 0 {
+		t.Fatalf("a hidden cursor has an image: %+v", cu)
+	}
+
+	c.ok(&proto.XFixesShowCursorRequest{Window: root})
+
+	if cu := s.Cursor(); cu.Width != 2 {
+		t.Fatalf("a shown cursor has no image: %+v", cu)
 	}
 }

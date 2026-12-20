@@ -562,17 +562,20 @@ func (s *Server) destroyTree(w *window) {
 		return &proto.DestroyNotifyEvent{Event: event, Window: w.id}
 	})
 
-	for _, sel := range s.sels {
+	for atom, sel := range s.sels {
 		if sel.owner == w {
+			s.selectionNotify(atom, sel, proto.XFixesSelectionEventSelectionWindowDestroy)
 			sel.owner, sel.client = nil, nil
 		}
 	}
 
 	for _, c := range s.clients {
 		if c != nil {
-			c.saveSet = slices.DeleteFunc(c.saveSet, func(o *window) bool { return o == w })
+			c.saveSet = slices.DeleteFunc(c.saveSet, func(o saved) bool { return o.w == w })
 		}
 	}
+
+	s.unwatch(nil, w)
 
 	s.forget(w)
 
@@ -622,34 +625,45 @@ func (c *client) ChangeSaveSet(q *proto.ChangeSaveSetRequest) error {
 		return bad(proto.BadMatch, 0)
 	}
 
-	switch q.Mode {
-	case proto.SetModeInsert:
-		if !slices.Contains(c.saveSet, w) {
-			c.saveSet = append(c.saveSet, w)
-		}
-	case proto.SetModeDelete:
-		c.saveSet = slices.DeleteFunc(c.saveSet, func(o *window) bool { return o == w })
-	default:
+	if q.Mode > proto.SetModeDelete {
 		return bad(proto.BadValue, uint32(q.Mode))
+	}
+
+	c.saveSet = slices.DeleteFunc(c.saveSet, func(o saved) bool { return o.w == w })
+
+	if q.Mode == proto.SetModeInsert {
+		c.saveSet = append(c.saveSet, saved{w: w})
 	}
 
 	return nil
 }
 
 func (s *Server) restoreSaveSet(c *client) {
-	for _, w := range c.saveSet {
+	for _, sv := range c.saveSet {
+		w := sv.w
+
 		parent := w.parent
 		for parent != nil && c.owns(uint32(parent.id)) {
 			parent = parent.parent
 		}
 
+		if sv.toRoot {
+			parent = s.root
+		}
+
 		if parent != nil && parent != w.parent {
+			if sv.unmap {
+				s.unmap(w, false)
+			}
+
 			x, y := w.origin()
 			px, py := parent.origin()
 			s.reparent(c, w, parent, int16(x-int(w.border)-px), int16(y-int(w.border)-py))
 		}
 
-		s.mapWindow(c, w)
+		if !sv.unmap {
+			s.mapWindow(c, w)
+		}
 	}
 
 	c.saveSet = nil

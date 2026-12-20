@@ -293,7 +293,7 @@ func (g *gen) top(n *node) {
 		log.Fatalf("eventcopy of unknown event %q", n.attr("ref"))
 	case "error", "errorcopy":
 		if g.xname != "" {
-			g.p("const %sBad%s = %sFirstError + %s\n\n", g.prefix, n.attr("name"), g.prefix, n.attr("number"))
+			g.p("const %sBad%s = %sFirstError + %s\n\n", g.prefix, strings.TrimPrefix(n.attr("name"), "Bad"), g.prefix, n.attr("number"))
 		} else {
 			g.p("const Bad%s = %s\n\n", n.attr("name"), n.attr("number"))
 		}

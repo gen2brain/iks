@@ -17,6 +17,7 @@ var extensions = []struct {
 	{proto.XCMiscName, proto.XCMiscMajorOpcode, proto.XCMiscFirstEvent, proto.XCMiscFirstError},
 	{proto.ShapeName, proto.ShapeMajorOpcode, proto.ShapeFirstEvent, proto.ShapeFirstError},
 	{proto.RenderName, proto.RenderMajorOpcode, proto.RenderFirstEvent, proto.RenderFirstError},
+	{proto.XFixesName, proto.XFixesMajorOpcode, proto.XFixesFirstEvent, proto.XFixesFirstError},
 }
 
 func requestName(opcode, minor uint8) string {
@@ -31,6 +32,8 @@ func requestName(opcode, minor uint8) string {
 		name = proto.ShapeRequestName(minor)
 	case proto.RenderMajorOpcode:
 		name = proto.RenderRequestName(minor)
+	case proto.XFixesMajorOpcode:
+		name = proto.XFixesRequestName(minor)
 	default:
 		name = proto.RequestName(opcode)
 	}
@@ -68,6 +71,8 @@ func (c *client) extension(opcode, minor uint8, r *proto.Reader) error {
 		return proto.DispatchShape(c, minor, r, c.w, uint16(c.seq))
 	case proto.RenderMajorOpcode:
 		return proto.DispatchRender(c, minor, r, c.w, uint16(c.seq))
+	case proto.XFixesMajorOpcode:
+		return c.fixes(minor, r)
 	}
 
 	return bad(proto.BadRequest, 0)

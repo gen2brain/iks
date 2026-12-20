@@ -16,20 +16,21 @@ const (
 )
 
 type client struct {
-	s         *Server
-	conn      net.Conn
-	order     proto.Order
-	base      uint32
-	seq       uint32
-	big       bool
-	w         *proto.Writer
-	wake      chan struct{}
-	room      chan struct{}
-	done      chan struct{}
-	gone      bool
-	retained  bool
-	closeDown uint8
-	saveSet   []*window
+	s            *Server
+	conn         net.Conn
+	order        proto.Order
+	base         uint32
+	seq          uint32
+	big          bool
+	w            *proto.Writer
+	wake         chan struct{}
+	room         chan struct{}
+	done         chan struct{}
+	gone         bool
+	retained     bool
+	closeDown    uint8
+	saveSet      []saved
+	fixesVersion uint32
 }
 
 func bad(code uint8, value uint32) error {
