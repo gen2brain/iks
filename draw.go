@@ -220,25 +220,40 @@ func (p *painter) thin(x0, y0, x1, y1 int, last bool, ink func(int64) *painter) 
 		round = dx - 1
 	}
 
-	for i := from; i <= to; i++ {
+	if from > to {
+		return
+	}
+
+	at := func(i int64) (int, int) {
 		major, minor := x0+sx*int(i), y0
 
 		if dx > 0 {
 			minor += sy * int((2*dy*i+round)/(2*dx))
 		}
 
-		to := p
+		if steep {
+			return minor, major
+		}
+
+		return major, minor
+	}
+
+	ax, ay := at(from)
+	bx, by := at(to)
+
+	if !p.dots(rect{min(ax, bx), min(ay, by), max(ax, bx) + 1, max(ay, by) + 1}, int(to-from+1)) {
+		return
+	}
+
+	for i := from; i <= to; i++ {
+		on := p
 		if ink != nil {
-			if to = ink(i); to == nil {
+			if on = ink(i); on == nil {
 				continue
 			}
 		}
 
-		if steep {
-			to.point(minor, major)
-		} else {
-			to.point(major, minor)
-		}
+		on.dot(at(i))
 	}
 }
 
@@ -878,8 +893,22 @@ func (p *painter) thinArc(g *gc, sh arcShape) {
 
 	slices.SortFunc(points, func(a, b [2]int) int { return cmp.Or(cmp.Compare(a[1], b[1]), cmp.Compare(a[0], b[0])) })
 
-	for _, at := range slices.Compact(points) {
-		p.point(at[0], at[1])
+	points = slices.Compact(points)
+	if len(points) == 0 {
+		return
+	}
+
+	box := rect{points[0][0], points[0][1], points[0][0] + 1, points[len(points)-1][1] + 1}
+	for _, at := range points {
+		box.x0, box.x1 = min(box.x0, at[0]), max(box.x1, at[0]+1)
+	}
+
+	if !p.dots(box, len(points)) {
+		return
+	}
+
+	for _, at := range points {
+		p.dot(at[0], at[1])
 	}
 }
 

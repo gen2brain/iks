@@ -97,20 +97,22 @@ func (cv *coverage) add(y int, left, right float64, weight float32) {
 		return
 	}
 
-	row := cv.a[(y-cv.area.y0)*cv.width:]
+	row := cv.a[(y-cv.area.y0)*(cv.width+1):]
 	first, last := int(math.Floor(left)), int(math.Ceil(right))-1
 
 	if first == last {
-		row[first-cv.area.x0] += float32(right-left) * weight
+		part := float32(right-left) * weight
+		row[first-cv.area.x0] += part
+		row[first-cv.area.x0+1] -= part
+
 		return
 	}
 
-	row[first-cv.area.x0] += float32(float64(first+1)-left) * weight
-	row[last-cv.area.x0] += float32(right-float64(last)) * weight
-
-	for x := first + 1; x < last; x++ {
-		row[x-cv.area.x0] += weight
-	}
+	head, tail := float32(float64(first+1)-left)*weight, float32(right-float64(last))*weight
+	row[first-cv.area.x0] += head
+	row[first-cv.area.x0+1] += weight - head
+	row[last-cv.area.x0] += tail - weight
+	row[last-cv.area.x0+1] -= tail
 }
 
 func (cv *coverage) fill(o outline) {
@@ -174,22 +176,29 @@ func (s *Server) cover(op uint8, src, dst *picture, depth uint8, sx, sy int, ref
 	}
 
 	cv := &coverage{area: area, width: area.x1 - area.x0}
-	cv.a = make([]float32, cv.width*(area.y1-area.y0))
+	cv.a = make([]float32, (cv.width+1)*(area.y1-area.y0))
 
 	for _, o := range shapes {
 		cv.fill(o)
 	}
 
 	mask := newCanvas(cv.width, area.y1-area.y0, depth)
+	top := float32(255)
 
-	for i, a := range cv.a {
-		switch {
-		case depth == 1 && a >= 0.5:
-			mask.pix[i] = 1
-		case depth == 4:
-			mask.pix[i] = uint32(min(a, 1)*15 + 0.5)
-		case depth != 1:
-			mask.pix[i] = uint32(min(a, 1)*255 + 0.5)
+	switch depth {
+	case 1:
+		top = 1
+	case 4:
+		top = 15
+	}
+
+	for y := range area.y1 - area.y0 {
+		var a float32
+
+		out := mask.pix[y*cv.width : (y+1)*cv.width]
+		for x, step := range cv.a[y*(cv.width+1) : y*(cv.width+1)+cv.width] {
+			a += step
+			out[x] = uint32(min(max(a, 0), 1)*top + 0.5)
 		}
 	}
 

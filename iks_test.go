@@ -5731,6 +5731,56 @@ func TestFault(t *testing.T) {
 	again.sync()
 }
 
+func TestPixelMath(t *testing.T) {
+	for a := range uint32(256) {
+		for v := range uint32(256) {
+			p := v<<24 | (255-v)<<16 | (v^0x55)<<8 | v
+			want := mul8(p>>24, a)<<24 | mul8(p>>16&0xff, a)<<16 | mul8(p>>8&0xff, a)<<8 | mul8(p&0xff, a)
+
+			if got := scale(p, a); got != want {
+				t.Fatalf("scale(%08x, %d) = %08x, want %08x", p, a, got, want)
+			}
+
+			q := a<<24 | v<<16 | (255-a)<<8 | a
+			want = min(p>>24+q>>24, 255)<<24 | min(p>>16&0xff+q>>16&0xff, 255)<<16 | min(p>>8&0xff+q>>8&0xff, 255)<<8 | min(p&0xff+q&0xff, 255)
+
+			if got := addEach(p, q); got != want {
+				t.Fatalf("addEach(%08x, %08x) = %08x, want %08x", p, q, got, want)
+			}
+		}
+	}
+
+	for _, depth := range []uint8{24, 32} {
+		for range 20000 {
+			s, m, d := rand.Uint32(), rand.Uint32(), rand.Uint32()
+			if depth == 24 {
+				d &= 0xffffff
+			}
+
+			if s>>24 == 0 && rand.IntN(2) == 0 {
+				m |= 0xff000000
+			}
+
+			fast, slow := []uint32{d}, []uint32{d}
+			merge(proto.RenderPictOpOver, depth, fast, []uint32{s}, []uint32{m}, false)
+
+			masked := scale(s, m>>24)
+			slow[0] = fromARGB(depth, operate(proto.RenderPictOpOver, masked, masked>>24*0x01010101, toARGB(depth, d)))
+
+			if fast[0] != slow[0] {
+				t.Fatalf("over %08x in %08x on %08x at depth %d: %08x, want %08x", s, m, d, depth, fast[0], slow[0])
+			}
+
+			fast[0] = d
+			merge(proto.RenderPictOpOver, depth, fast, []uint32{s}, nil, false)
+
+			if want := fromARGB(depth, operate(proto.RenderPictOpOver, s, s>>24*0x01010101, toARGB(depth, d))); fast[0] != want {
+				t.Fatalf("over %08x on %08x at depth %d: %08x, want %08x", s, d, depth, fast[0], want)
+			}
+		}
+	}
+}
+
 func BenchmarkDrawing(b *testing.B) {
 	s := New(Config{Width: 800, Height: 600})
 	c := dial(b, s, binary.LittleEndian, nil)
@@ -5779,6 +5829,32 @@ func BenchmarkDrawing(b *testing.B) {
 	})
 	run("PolySegment", func(i int) proto.Request {
 		return &proto.PolySegmentRequest{Drawable: d, Gc: g, Segments: []proto.Segment{{X1: 0, Y1: int16(i % 600), X2: 799, Y2: int16(599 - i%600)}}}
+	})
+
+	winPic, ink, layer := proto.RenderPicture(c.id()), proto.RenderPicture(c.id()), proto.RenderPicture(c.id())
+	pm := proto.Pixmap(c.id())
+
+	c.ok(&proto.RenderCreatePictureRequest{Pid: winPic, Drawable: d, Format: formatRGB24})
+	c.ok(&proto.RenderCreateSolidFillRequest{Picture: ink, Color: proto.RenderColor{Red: 0xffff, Alpha: 0x8000}})
+	c.ok(&proto.CreatePixmapRequest{Depth: 32, Pid: pm, Drawable: d, Width: 300, Height: 300})
+	c.ok(&proto.RenderCreatePictureRequest{Pid: layer, Drawable: proto.Drawable(pm), Format: formatARGB32})
+	c.ok(&proto.RenderFillRectanglesRequest{Op: proto.RenderPictOpSrc, Dst: layer, Color: proto.RenderColor{Green: 0x8000, Alpha: 0x8000}, Rects: []proto.Rectangle{{Width: 300, Height: 300}}})
+
+	point := func(x, y int) proto.RenderPointfix {
+		return proto.RenderPointfix{X: proto.RenderFixed(x << 16), Y: proto.RenderFixed(y << 16)}
+	}
+
+	run("Trapezoids", func(i int) proto.Request {
+		x := i % 400
+
+		return &proto.RenderTrapezoidsRequest{Op: proto.RenderPictOpOver, Src: ink, Dst: winPic, Traps: []proto.RenderTrapezoid{{
+			Top: 10 << 16, Bottom: 310 << 16,
+			Left:  proto.RenderLinefix{P1: point(x+50, 10), P2: point(x, 310)},
+			Right: proto.RenderLinefix{P1: point(x+350, 10), P2: point(x+300, 310)},
+		}}}
+	})
+	run("Composite", func(i int) proto.Request {
+		return &proto.RenderCompositeRequest{Op: proto.RenderPictOpOver, Src: layer, Dst: winPic, DstX: int16(i % 500), DstY: int16(i % 300), Width: 300, Height: 300}
 	})
 }
 
@@ -6005,7 +6081,7 @@ func TestHardening(t *testing.T) {
 
 	c.ok(flood)
 
-	for range 8 {
+	for range 16 {
 		flood.Rectangles = append(flood.Rectangles, proto.Rectangle{Width: 4096, Height: 4096})
 	}
 

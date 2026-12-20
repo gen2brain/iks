@@ -46,7 +46,12 @@ func mul8(a, b uint32) uint32 {
 }
 
 func scale(p, a uint32) uint32 {
-	return mul8(p>>24, a)<<24 | mul8(p>>16&0xff, a)<<16 | mul8(p>>8&0xff, a)<<8 | mul8(p&0xff, a)
+	const pair = 0x00ff00ff
+
+	lo := (p&pair)*a + 0x00800080
+	hi := (p>>8&pair)*a + 0x00800080
+
+	return (lo+lo>>8&pair)>>8&pair | (hi+hi>>8&pair)&^pair
 }
 
 func scaleEach(p, m uint32) uint32 {
@@ -54,13 +59,14 @@ func scaleEach(p, m uint32) uint32 {
 }
 
 func addEach(a, b uint32) uint32 {
-	var out uint32
+	const pair = 0x00ff00ff
 
-	for shift := 0; shift < 32; shift += 8 {
-		out |= min(a>>shift&0xff+b>>shift&0xff, 255) << shift
-	}
+	lo := a&pair + b&pair
+	hi := a>>8&pair + b>>8&pair
+	lo |= 0x01000100 - lo>>8&pair
+	hi |= 0x01000100 - hi>>8&pair
 
-	return out
+	return lo&pair | hi&pair<<8
 }
 
 const (
@@ -305,32 +311,43 @@ func blend(op uint8, s, sa, d uint32) uint32 {
 }
 
 func merge(op, depth uint8, dst, src, mask []uint32, component bool) {
-	if mask == nil {
-		switch op {
-		case proto.RenderPictOpSrc:
-			if depth == 32 {
-				copy(dst, src)
-				return
-			}
-
-			for i, s := range src {
-				dst[i] = fromARGB(depth, s)
-			}
-
+	switch {
+	case mask == nil && op == proto.RenderPictOpSrc:
+		if depth == 32 {
+			copy(dst, src)
 			return
-		case proto.RenderPictOpOver:
-			for i, s := range src {
-				switch a := s >> 24; a {
+		}
+
+		for i, s := range src {
+			dst[i] = fromARGB(depth, s)
+		}
+
+		return
+	case op == proto.RenderPictOpOver && !component:
+		for i, s := range src {
+			if mask != nil {
+				switch m := mask[i] >> 24; m {
 				case 0:
+					continue
 				case 255:
-					dst[i] = fromARGB(depth, s)
 				default:
-					dst[i] = fromARGB(depth, addEach(s, scale(toARGB(depth, dst[i]), 255-a)))
+					s = scale(s, m)
 				}
 			}
 
-			return
+			switch a := s >> 24; a {
+			case 0:
+				if s != 0 {
+					dst[i] = fromARGB(depth, addEach(s, toARGB(depth, dst[i])))
+				}
+			case 255:
+				dst[i] = fromARGB(depth, s)
+			default:
+				dst[i] = fromARGB(depth, addEach(s, scale(toARGB(depth, dst[i]), 255-a)))
+			}
 		}
+
+		return
 	}
 
 	for i, s := range src {

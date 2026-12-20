@@ -26,7 +26,7 @@ const (
 	maxDeviceProperty   = 1 << 20
 	maxDeviceProperties = 256
 	maxHides            = 1024
-	maxWork             = 1 << 27
+	maxWork             = 1 << 28
 
 	rootID     proto.Window   = 0x101
 	colormapID proto.Colormap = 0x102

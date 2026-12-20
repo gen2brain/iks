@@ -263,6 +263,30 @@ func (p *painter) point(x, y int) {
 	p.span(x, x+1, y)
 }
 
+func (p *painter) dots(r rect, count int) bool {
+	if p.meter != nil && !p.meter.spend(rect{0, 0, count, 1}) {
+		return false
+	}
+
+	if p.s != nil {
+		p.s.touched(p.dst, rect{r.x0 + p.ox, r.y0 + p.oy, r.x1 + p.ox, r.y1 + p.oy}.intersect(p.bounds()))
+	}
+
+	return true
+}
+
+func (p *painter) dot(x, y int) {
+	x, y = x+p.ox, y+p.oy
+	walls := p.walls(y)
+
+	for k := 0; k+1 < len(walls); k += 2 {
+		if walls[k] <= x && x < walls[k+1] {
+			p.run(x, x+1, y)
+			return
+		}
+	}
+}
+
 func (p *painter) blit(src []uint32, stride int, dx, dy, width, height int) {
 	dx, dy = dx+p.ox, dy+p.oy
 	if !p.touch(rect{dx, dy, dx + width, dy + height}) {
