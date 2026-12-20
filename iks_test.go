@@ -1025,6 +1025,76 @@ func TestFocus(t *testing.T) {
 	}
 }
 
+func TestFocusDetails(t *testing.T) {
+	s := New(Config{Width: 200, Height: 200})
+	c := dial(t, s, binary.LittleEndian, nil)
+	root := c.setup.Roots[0].Root
+
+	a := c.window(root, 50, 50, 40, 40, proto.EventMaskFocusChange)
+	b := c.window(a, 10, 10, 10, 10, proto.EventMaskFocusChange)
+	other := c.window(root, 120, 120, 20, 20, proto.EventMaskFocusChange)
+
+	for _, w := range []proto.Window{a, b, other} {
+		c.ok(&proto.MapWindowRequest{Window: w})
+	}
+
+	c.selectInput(root, proto.EventMaskFocusChange)
+	s.Motion(5, 5)
+	c.quiet()
+
+	in := func(w proto.Window, detail uint8) proto.Event { return &proto.FocusInEvent{Detail: detail, Event: w} }
+	out := func(w proto.Window, detail uint8) proto.Event { return &proto.FocusOutEvent{Detail: detail, Event: w} }
+
+	move := func(what string, to proto.Window, want ...proto.Event) {
+		t.Helper()
+
+		c.ok(&proto.SetInputFocusRequest{Focus: to, RevertTo: proto.InputFocusNone})
+
+		for _, ev := range want {
+			c.event(ev)
+		}
+
+		if len(c.events) != 0 {
+			t.Fatalf("%s: %d more events, first code %d detail %d", what, len(c.events), c.events[0][0]&0x7f, c.events[0][1])
+		}
+	}
+
+	const (
+		ancestor         = proto.NotifyDetailAncestor
+		virtual          = proto.NotifyDetailVirtual
+		inferior         = proto.NotifyDetailInferior
+		nonlinear        = proto.NotifyDetailNonlinear
+		nonlinearVirtual = proto.NotifyDetailNonlinearVirtual
+		pointer          = proto.NotifyDetailPointer
+		pointerRoot      = proto.NotifyDetailPointerRoot
+		none             = proto.NotifyDetailNone
+	)
+
+	deep := c.window(b, 2, 2, 4, 4, proto.EventMaskFocusChange)
+	c.ok(&proto.MapWindowRequest{Window: deep})
+
+	move("PointerRoot to a window", a, out(root, pointer), out(root, pointerRoot), in(root, nonlinearVirtual), in(a, nonlinear))
+	move("to an inferior", deep, out(a, inferior), in(b, virtual), in(deep, ancestor))
+	move("to an ancestor", a, out(deep, ancestor), out(b, virtual), in(a, inferior))
+	move("to an unrelated window", other, out(a, nonlinear), in(other, nonlinear))
+	move("to a nested unrelated window", b, out(other, nonlinear), in(a, nonlinearVirtual), in(b, nonlinear))
+	move("from a nested window", other, out(b, nonlinear), out(a, nonlinearVirtual), in(other, nonlinear))
+	move("to None", proto.InputFocusNone, out(other, nonlinear), out(root, nonlinearVirtual), in(root, none))
+	move("None to PointerRoot", proto.InputFocusPointerRoot, out(root, none), in(root, pointerRoot), in(root, pointer))
+
+	s.Motion(65, 65)
+	c.quiet()
+
+	move("PointerRoot with the pointer in a nested window", other,
+		out(deep, pointer), out(b, pointer), out(a, pointer), out(root, pointer), out(root, pointerRoot), in(root, nonlinearVirtual), in(other, nonlinear))
+	move("back to PointerRoot", proto.InputFocusPointerRoot,
+		out(other, nonlinear), out(root, nonlinearVirtual), in(root, pointerRoot), in(root, pointer), in(a, pointer), in(b, pointer), in(deep, pointer))
+	move("to an ancestor of the window under the pointer", a,
+		out(deep, pointer), out(b, pointer), out(a, pointer), out(root, pointer), out(root, pointerRoot), in(root, nonlinearVirtual), in(a, nonlinear), in(b, pointer), in(deep, pointer))
+	move("to None with the pointer inside", proto.InputFocusNone,
+		out(deep, pointer), out(b, pointer), out(a, nonlinear), out(root, nonlinearVirtual), in(root, none))
+}
+
 func TestRegion(t *testing.T) {
 	const size = 24
 
@@ -1592,6 +1662,35 @@ func TestFonts(t *testing.T) {
 
 	c.fail(&proto.PolyText8Request{Drawable: pm, Gc: g, Items: []byte{5, 0, 'a'}}, proto.BadLength)
 
+	shift := func(f proto.Font) []byte { return []byte{255, byte(f >> 24), byte(f >> 16), byte(f >> 8), byte(f)} }
+
+	c.ok(&proto.ChangeGCRequest{Gc: g, ValueMask: proto.GCForeground | proto.GCFont, Foreground: 0, Font: fixed})
+	c.ok(&proto.PolyFillRectangleRequest{Drawable: pm, Gc: g, Rectangles: []proto.Rectangle{{Width: 14, Height: 9}}})
+	c.ok(&proto.ChangeGCRequest{Gc: g, ValueMask: proto.GCForeground, Foreground: 1})
+	c.ok(&proto.PolyText16Request{Drawable: pm, Gc: g, X: 0, Y: 7, Items: append(shift(small), 1, 1, 0, 'i', 1, 2, 0, 'i')})
+
+	twice := "" +
+		"..............\n" +
+		"...#......#...\n" +
+		"..............\n" +
+		"..##.....##...\n" +
+		"...#......#...\n" +
+		"...#......#...\n" +
+		"..###....###..\n" +
+		"..............\n" +
+		".............."
+	same(t, "poly text 16 after a font item", c.picture(pm, 0, 0, 14, 9, colors), twice)
+
+	c.ok(&proto.ChangeGCRequest{Gc: g, ValueMask: proto.GCForeground, Foreground: 0})
+	c.ok(&proto.PolyFillRectangleRequest{Drawable: pm, Gc: g, Rectangles: []proto.Rectangle{{Width: 14, Height: 9}}})
+	c.ok(&proto.ChangeGCRequest{Gc: g, ValueMask: proto.GCForeground, Foreground: 1})
+	c.ok(&proto.PolyText8Request{Drawable: pm, Gc: g, X: 0, Y: 7, Items: []byte{1, 1, 'i', 1, 2, 'i'}})
+	same(t, "the font item changed the font of the graphics context", c.picture(pm, 0, 0, 14, 9, colors), twice)
+
+	c.fail(&proto.PolyText16Request{Drawable: pm, Gc: g, Items: shift(12345)}, proto.BadFont)
+	c.fail(&proto.PolyText16Request{Drawable: pm, Gc: g, Items: []byte{255, 0, 0}}, proto.BadLength)
+	c.fail(&proto.PolyText16Request{Drawable: pm, Gc: g, Items: []byte{4, 0, 0, 'a', 0}}, proto.BadLength)
+
 	cursors := proto.Font(c.id())
 	c.ok(&proto.OpenFontRequest{Fid: cursors, Name: "cursor"})
 
@@ -1955,6 +2054,78 @@ func TestGrabs(t *testing.T) {
 	d.ok(&proto.AllowEventsRequest{Mode: proto.AllowSyncPointer})
 	d.input(at(&proto.ButtonReleaseEvent{Detail: 1, Event: root, Child: a, EventX: 15, EventY: 15, State: proto.KeyButMaskButton1}))
 	c.quiet()
+
+	d.ok(&proto.UngrabPointerRequest{})
+
+	d.reply(&proto.GrabKeyboardRequest{GrabWindow: root, PointerMode: proto.GrabModeSync, KeyboardMode: proto.GrabModeSync}, &keyboard)
+	d.reply(&proto.GrabPointerRequest{GrabWindow: root, EventMask: buttons, PointerMode: proto.GrabModeSync, KeyboardMode: proto.GrabModeSync}, &pointer)
+
+	if keyboard.Status != proto.GrabStatusSuccess || pointer.Status != proto.GrabStatusSuccess {
+		t.Fatalf("grabs of both devices: %d, %d", keyboard.Status, pointer.Status)
+	}
+
+	s.Key(38, true)
+	s.Button(1, true)
+	s.Button(1, false)
+	s.Key(38, false)
+	d.quiet()
+
+	d.ok(&proto.AllowEventsRequest{Mode: proto.AllowSyncBoth})
+	d.input(at(&proto.KeyPressEvent{Detail: 38, Event: root, Child: a, EventX: 15, EventY: 15}))
+	d.quiet()
+
+	d.ok(&proto.AllowEventsRequest{Mode: proto.AllowSyncBoth})
+	d.input(at(&proto.ButtonPressEvent{Detail: 1, Event: root, Child: a, EventX: 15, EventY: 15}))
+	d.quiet()
+
+	d.ok(&proto.AllowEventsRequest{Mode: proto.AllowAsyncBoth})
+	d.input(at(&proto.ButtonReleaseEvent{Detail: 1, Event: root, Child: a, EventX: 15, EventY: 15, State: proto.KeyButMaskButton1}))
+	d.input(at(&proto.KeyReleaseEvent{Detail: 38, Event: root, Child: a, EventX: 15, EventY: 15}))
+	c.quiet()
+
+	d.ok(&proto.UngrabKeyboardRequest{})
+	d.ok(&proto.UngrabPointerRequest{})
+
+	time.Sleep(5 * time.Millisecond)
+	s.mu.Lock()
+	now := s.now()
+	s.mu.Unlock()
+
+	d.reply(&proto.GrabPointerRequest{GrabWindow: root, PointerMode: proto.GrabModeAsync, KeyboardMode: proto.GrabModeAsync, Time: now + 60000}, &pointer)
+	if pointer.Status != proto.GrabStatusInvalidTime {
+		t.Fatalf("pointer grab with a time in the future: status %d", pointer.Status)
+	}
+
+	d.reply(&proto.GrabPointerRequest{GrabWindow: root, PointerMode: proto.GrabModeAsync, KeyboardMode: proto.GrabModeAsync}, &pointer)
+	d.ok(&proto.UngrabPointerRequest{})
+
+	d.reply(&proto.GrabPointerRequest{GrabWindow: root, PointerMode: proto.GrabModeAsync, KeyboardMode: proto.GrabModeAsync, Time: 1}, &pointer)
+	if pointer.Status != proto.GrabStatusInvalidTime {
+		t.Fatalf("pointer grab earlier than the last grab: status %d", pointer.Status)
+	}
+
+	d.reply(&proto.GrabKeyboardRequest{GrabWindow: root, PointerMode: proto.GrabModeAsync, KeyboardMode: proto.GrabModeAsync, Time: now + 60000}, &keyboard)
+	if keyboard.Status != proto.GrabStatusInvalidTime {
+		t.Fatalf("keyboard grab with a time in the future: status %d", keyboard.Status)
+	}
+
+	quietChild := c.window(a, 0, 0, 20, 20, 0)
+	c.ok(&proto.ChangeWindowAttributesRequest{Window: quietChild, ValueMask: proto.CWDontPropagate, DoNotPropogateMask: proto.EventMaskButtonPress})
+	c.ok(&proto.MapWindowRequest{Window: quietChild})
+	c.quiet()
+
+	s.Button(3, true)
+	c.quiet()
+	s.Button(3, false)
+	c.input(at(&proto.ButtonReleaseEvent{Detail: 3, Event: a, Child: quietChild, EventX: 5, EventY: 5, State: proto.KeyButMaskButton3}))
+	s.Key(40, true)
+	c.input(at(&proto.KeyPressEvent{Detail: 40, Event: a, Child: quietChild, EventX: 5, EventY: 5}))
+	s.Key(40, false)
+	c.input(at(&proto.KeyReleaseEvent{Detail: 40, Event: a, Child: quietChild, EventX: 5, EventY: 5}))
+	c.ok(&proto.DestroyWindowRequest{Window: quietChild})
+	c.quiet()
+
+	d.reply(&proto.GrabPointerRequest{GrabWindow: root, EventMask: buttons, PointerMode: proto.GrabModeSync, KeyboardMode: proto.GrabModeAsync}, &pointer)
 
 	s.Button(2, true)
 	d.quiet()
