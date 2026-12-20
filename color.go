@@ -29,11 +29,11 @@ func (c *client) CreateColormap(q *proto.CreateColormapRequest) error {
 		return err
 	}
 
-	if q.Visual != visualID || q.Alloc != proto.ColormapAllocNone {
+	if visualDepth(q.Visual) == 0 || q.Alloc != proto.ColormapAllocNone {
 		return bad(proto.BadMatch, 0)
 	}
 
-	s.res[uint32(q.Mid)] = &colormap{id: q.Mid}
+	s.res[uint32(q.Mid)] = &colormap{id: q.Mid, visual: q.Visual}
 
 	return nil
 }
@@ -43,11 +43,12 @@ func (c *client) CopyColormapAndFree(q *proto.CopyColormapAndFreeRequest) error 
 		return err
 	}
 
-	if err := c.s.colormap(q.SrcCmap); err != nil {
-		return err
+	src, ok := c.s.res[uint32(q.SrcCmap)].(*colormap)
+	if !ok {
+		return bad(proto.BadColormap, uint32(q.SrcCmap))
 	}
 
-	c.s.res[uint32(q.Mid)] = &colormap{id: q.Mid}
+	c.s.res[uint32(q.Mid)] = &colormap{id: q.Mid, visual: src.visual}
 
 	return nil
 }

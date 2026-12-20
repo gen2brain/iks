@@ -615,7 +615,7 @@ func (s *Server) painter(drawable proto.Drawable, id proto.Gcontext) (*painter, 
 
 	p := &painter{
 		meter: s, s: s,
-		dst: cv, function: g.function, planes: g.planeMask & depthMask(depth), style: g.fillStyle,
+		dst: cv, function: g.function, planes: g.planeMask & depthMask(depth), depth: depth, style: g.fillStyle,
 		fg: g.fg, bg: g.bg, tile: g.tile, stipple: g.stipple, win: w,
 	}
 

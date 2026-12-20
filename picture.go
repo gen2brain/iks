@@ -109,14 +109,14 @@ func (c *client) RenderQueryVersion(q *proto.RenderQueryVersionRequest) (*proto.
 func (c *client) RenderQueryPictFormats(q *proto.RenderQueryPictFormatsRequest) (*proto.RenderQueryPictFormatsReply, error) {
 	return &proto.RenderQueryPictFormatsReply{
 		NumDepths:  5,
-		NumVisuals: 1,
+		NumVisuals: 2,
 		Formats:    pictFormats,
 		Screens: []proto.RenderPictscreen{{Fallback: formatRGB24, Depths: []proto.RenderPictdepth{
 			{Depth: 24, Visuals: []proto.RenderPictvisual{{Visual: visualID, Format: formatRGB24}}},
 			{Depth: 1},
 			{Depth: 4},
 			{Depth: 8},
-			{Depth: 32},
+			{Depth: 32, Visuals: []proto.RenderPictvisual{{Visual: argbVisual, Format: formatARGB32}}},
 		}}},
 		Subpixels: []uint32{proto.RenderSubPixelUnknown},
 	}, nil

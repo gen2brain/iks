@@ -82,6 +82,7 @@ type painter struct {
 	ox, oy   int
 	function uint8
 	planes   uint32
+	depth    uint8
 	style    uint8
 	fg, bg   uint32
 	tile     *pixmap
@@ -175,7 +176,7 @@ func (p *painter) run(x0, x1, y int) {
 
 	switch style {
 	case proto.FillStyleSolid:
-		if p.function == proto.GXCopy && p.planes == depthMask(p.dst.depth) {
+		if p.function == proto.GXCopy && p.planes == depthMask(p.depth) {
 			fill32(row, p.fg&p.planes)
 
 			return
@@ -267,7 +268,7 @@ func (p *painter) blit(src []uint32, stride int, dx, dy, width, height int) {
 	if !p.touch(rect{dx, dy, dx + width, dy + height}) {
 		return
 	}
-	plain := p.function == proto.GXCopy && p.planes == depthMask(p.dst.depth)
+	plain := p.function == proto.GXCopy && p.planes == depthMask(p.depth)
 
 	for _, bd := range p.clip.bands {
 		if bd.y1 <= dy {

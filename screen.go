@@ -134,7 +134,7 @@ func (s *Server) layout(w *window, cv *canvas, avail region, within rect, px, py
 	}
 
 	if !edgeExposed.empty() {
-		s.paint(cv, w.attr.border, edgeExposed, ox, oy)
+		s.paint(w, w.attr.border, edgeExposed, ox, oy)
 	}
 
 	if !exposed.empty() {
@@ -163,8 +163,8 @@ func (s *Server) touched(cv *canvas, r rect) {
 	s.soil(cv, r)
 }
 
-func (s *Server) paint(cv *canvas, bg background, r region, tx, ty int) {
-	p := &painter{dst: cv, clip: r, function: proto.GXCopy, planes: depthMask(cv.depth), fg: bg.pixel, s: s}
+func (s *Server) paint(w *window, bg background, r region, tx, ty int) {
+	p := &painter{dst: s.canvas(w), clip: r, function: proto.GXCopy, planes: depthMask(w.depth), depth: w.depth, fg: bg.pixel, s: s}
 
 	if bg.kind == backPixmap {
 		p.style, p.tile, p.tx, p.ty = proto.FillStyleTiled, bg.tile, tx, ty
@@ -184,7 +184,7 @@ func (s *Server) clear(w *window, r region) bool {
 		return false
 	}
 
-	s.paint(s.canvas(w), from.attr.back, r, tx, ty)
+	s.paint(w, from.attr.back, r, tx, ty)
 
 	return true
 }

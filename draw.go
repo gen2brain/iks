@@ -648,11 +648,16 @@ func (s *Server) copy(c *client, opcode uint8, srcID, dstID proto.Drawable, gid 
 		return bad(proto.BadMatch, 0)
 	}
 
-	if plane == 0 && src.depth != p.dst.depth {
+	depth := src.depth
+	if sw != nil {
+		depth = sw.depth
+	}
+
+	if plane == 0 && depth != p.depth {
 		return bad(proto.BadMatch, 0)
 	}
 
-	if plane != 0 && (plane&(plane-1) != 0 || plane > depthMask(src.depth)) {
+	if plane != 0 && (plane&(plane-1) != 0 || plane > depthMask(depth)) {
 		return bad(proto.BadValue, plane)
 	}
 
@@ -680,7 +685,7 @@ func (s *Server) copy(c *client, opcode uint8, srcID, dstID proto.Drawable, gid 
 	if need := p.bounds(); !need.empty() {
 		stride := need.x1 - need.x0
 		buf := s.scratch(stride * (need.y1 - need.y0))
-		fg, bg := g.fg&depthMask(p.dst.depth), g.bg&depthMask(p.dst.depth)
+		fg, bg := g.fg&depthMask(p.depth), g.bg&depthMask(p.depth)
 
 		for _, rc := range shift.intersect(rectRegion(need)).rects() {
 			for y := rc.y0; y < rc.y1; y++ {

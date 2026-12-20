@@ -17,7 +17,7 @@ func (c *client) PutImage(q *proto.PutImageRequest) error {
 	}
 
 	width, height, pad := int(q.Width), int(q.Height), int(q.LeftPad)
-	depth := p.dst.depth
+	depth := p.depth
 	mask := depthMask(depth)
 	stride, planes := bitmapStride(width+pad), 1
 

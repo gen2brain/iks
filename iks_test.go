@@ -4770,6 +4770,179 @@ func TestDamage(t *testing.T) {
 	c.ok(&proto.FreePixmapRequest{Pixmap: pm})
 }
 
+func TestVisuals(t *testing.T) {
+	s := New(Config{Width: 20, Height: 20})
+	c := dial(t, s, binary.LittleEndian, nil)
+	screen := c.setup.Roots[0]
+	root := screen.Root
+
+	var argb proto.Visualid
+
+	for _, d := range screen.AllowedDepths {
+		if d.Depth == 32 && len(d.Visuals) == 1 && d.Visuals[0].Class == proto.VisualClassTrueColor && d.Visuals[0].RedMask == 0xff0000 {
+			argb = d.Visuals[0].VisualId
+		}
+	}
+
+	if argb == 0 || argb == screen.RootVisual {
+		t.Fatalf("no depth 32 visual in %+v", screen.AllowedDepths)
+	}
+
+	cm := proto.Colormap(c.id())
+	c.fail(&proto.CreateColormapRequest{Mid: cm, Window: root, Visual: 0x99}, proto.BadMatch)
+	c.ok(&proto.CreateColormapRequest{Mid: cm, Window: root, Visual: argb})
+
+	w := proto.Window(c.id())
+	create := proto.CreateWindowRequest{
+		Wid: w, Parent: root, X: 2, Y: 2, Width: 6, Height: 6, Depth: 32, Visual: argb,
+		ValueMask: proto.CWBackPixel | proto.CWBorderPixel | proto.CWColormap, BackgroundPixel: 0x80402010, Colormap: cm,
+	}
+
+	for what, change := range map[string]func(q *proto.CreateWindowRequest){
+		"the parent's visual":  func(q *proto.CreateWindowRequest) { q.Visual = 0 },
+		"the parent's depth":   func(q *proto.CreateWindowRequest) { q.Depth = 0 },
+		"no colormap":          func(q *proto.CreateWindowRequest) { q.ValueMask &^= proto.CWColormap },
+		"no border":            func(q *proto.CreateWindowRequest) { q.ValueMask &^= proto.CWBorderPixel },
+		"the default colormap": func(q *proto.CreateWindowRequest) { q.Colormap = screen.DefaultColormap },
+		"a parent's background": func(q *proto.CreateWindowRequest) {
+			q.ValueMask |= proto.CWBackPixmap
+			q.BackgroundPixmap = proto.BackPixmapParentRelative
+		},
+		"a visual that is not":   func(q *proto.CreateWindowRequest) { q.Visual = 0x99 },
+		"the other depth's pair": func(q *proto.CreateWindowRequest) { q.Depth = 24 },
+	} {
+		q := create
+		change(&q)
+
+		t.Log(what)
+		c.fail(&q, proto.BadMatch)
+	}
+
+	c.ok(&create)
+	c.ok(&proto.MapWindowRequest{Window: w})
+
+	var geometry proto.GetGeometryReply
+
+	c.reply(&proto.GetGeometryRequest{Drawable: proto.Drawable(w)}, &geometry)
+	if geometry.Depth != 32 {
+		t.Fatalf("depth %d", geometry.Depth)
+	}
+
+	var attributes proto.GetWindowAttributesReply
+
+	c.reply(&proto.GetWindowAttributesRequest{Window: w}, &attributes)
+	if attributes.Visual != argb || attributes.Colormap != cm {
+		t.Fatalf("attributes %+v", attributes)
+	}
+
+	c.fail(&proto.ChangeWindowAttributesRequest{Window: w, ValueMask: proto.CWColormap}, proto.BadMatch)
+	c.fail(&proto.ChangeWindowAttributesRequest{Window: w, ValueMask: proto.CWColormap, Colormap: screen.DefaultColormap}, proto.BadMatch)
+	c.fail(&proto.ChangeWindowAttributesRequest{Window: w, ValueMask: proto.CWBorderPixmap}, proto.BadMatch)
+	c.fail(&proto.ChangeWindowAttributesRequest{Window: w, ValueMask: proto.CWBackPixmap, BackgroundPixmap: proto.BackPixmapParentRelative}, proto.BadMatch)
+
+	if got := c.pixels(proto.Drawable(w), 0, 0, 1, 1); got[0] != 0x80402010 {
+		t.Fatalf("background %#x", got)
+	}
+
+	if got := c.pixels(proto.Drawable(root), 2, 2, 1, 1); got[0] != 0x402010 {
+		t.Fatalf("the root sees %#x", got)
+	}
+
+	g := c.gc(proto.Drawable(w), proto.GCForeground, proto.CreateGCRequest{Foreground: 0x11223344})
+	plain := c.gc(proto.Drawable(root), 0, proto.CreateGCRequest{})
+
+	c.fail(&proto.PolyPointRequest{Drawable: proto.Drawable(w), Gc: plain, Points: []proto.Point{{}}}, proto.BadMatch)
+	c.ok(&proto.PolyFillRectangleRequest{Drawable: proto.Drawable(w), Gc: g, Rectangles: []proto.Rectangle{{X: 1, Width: 2, Height: 1}}})
+	c.fail(&proto.PutImageRequest{Format: proto.ImageFormatZPixmap, Drawable: proto.Drawable(w), Gc: g, Width: 1, Height: 1, Depth: 24, Data: []byte{1, 2, 3, 4}}, proto.BadMatch)
+	c.ok(&proto.PutImageRequest{Format: proto.ImageFormatZPixmap, Drawable: proto.Drawable(w), Gc: g, Width: 1, Height: 1, DstX: 3, Depth: 32, Data: []byte{1, 2, 3, 4}})
+
+	if got := c.pixels(proto.Drawable(w), 0, 0, 5, 1); !slices.Equal(got, []uint32{0x80402010, 0x11223344, 0x11223344, 0x04030201, 0x80402010}) {
+		t.Fatalf("drawn %#x", got)
+	}
+
+	var image proto.GetImageReply
+
+	c.reply(&proto.GetImageRequest{Format: proto.ImageFormatZPixmap, Drawable: proto.Drawable(w), Width: 1, Height: 1, PlaneMask: ^uint32(0)}, &image)
+	if image.Depth != 32 || image.Visual != argb {
+		t.Fatalf("image depth %d visual %#x", image.Depth, image.Visual)
+	}
+
+	deep, flat := proto.Pixmap(c.id()), proto.Pixmap(c.id())
+	c.ok(&proto.CreatePixmapRequest{Depth: 32, Pid: deep, Drawable: proto.Drawable(root), Width: 2, Height: 1})
+	c.ok(&proto.CreatePixmapRequest{Depth: 24, Pid: flat, Drawable: proto.Drawable(root), Width: 2, Height: 1})
+	c.fail(&proto.CopyAreaRequest{SrcDrawable: proto.Drawable(flat), DstDrawable: proto.Drawable(w), Gc: g, Width: 2, Height: 1}, proto.BadMatch)
+	c.fail(&proto.CopyAreaRequest{SrcDrawable: proto.Drawable(w), DstDrawable: proto.Drawable(flat), Gc: plain, Width: 2, Height: 1}, proto.BadMatch)
+	c.ok(&proto.CopyAreaRequest{SrcDrawable: proto.Drawable(w), DstDrawable: proto.Drawable(deep), Gc: g, SrcX: 2, Width: 2, Height: 1})
+
+	if got := c.pixels(proto.Drawable(deep), 0, 0, 2, 1); !slices.Equal(got, []uint32{0x11223344, 0x04030201}) {
+		t.Fatalf("copied %#x", got)
+	}
+
+	child := proto.Window(c.id())
+	c.ok(&proto.CreateWindowRequest{Wid: child, Parent: w, Width: 2, Height: 2})
+	c.reply(&proto.GetGeometryRequest{Drawable: proto.Drawable(child)}, &geometry)
+	c.reply(&proto.GetWindowAttributesRequest{Window: child}, &attributes)
+
+	if geometry.Depth != 32 || attributes.Visual != argb || attributes.Colormap != cm {
+		t.Fatalf("child: depth %d, %+v", geometry.Depth, attributes)
+	}
+
+	inside := proto.Window(c.id())
+	c.ok(&proto.CreateWindowRequest{
+		Wid: inside, Parent: w, Width: 2, Height: 2, Depth: 24, Visual: screen.RootVisual,
+		ValueMask: proto.CWBorderPixel | proto.CWColormap, Colormap: screen.DefaultColormap,
+	})
+
+	var formats proto.RenderQueryPictFormatsReply
+
+	c.reply(&proto.RenderQueryPictFormatsRequest{}, &formats)
+
+	var alpha, opaque proto.RenderPictformat
+
+	for _, d := range formats.Screens[0].Depths {
+		for _, v := range d.Visuals {
+			switch v.Visual {
+			case argb:
+				alpha = v.Format
+			case screen.RootVisual:
+				opaque = v.Format
+			}
+		}
+	}
+
+	if formats.NumVisuals != 2 || alpha == 0 || opaque == 0 || alpha == opaque {
+		t.Fatalf("picture formats %+v", formats.Screens[0].Depths)
+	}
+
+	pic := proto.RenderPicture(c.id())
+	c.fail(&proto.RenderCreatePictureRequest{Pid: pic, Drawable: proto.Drawable(w), Format: opaque}, proto.BadMatch)
+	c.ok(&proto.RenderCreatePictureRequest{Pid: pic, Drawable: proto.Drawable(w), Format: alpha})
+
+	target := proto.RenderPicture(c.id())
+	c.ok(&proto.RenderCreatePictureRequest{Pid: target, Drawable: proto.Drawable(deep), Format: alpha})
+	c.ok(&proto.RenderCompositeRequest{Op: proto.RenderPictOpSrc, Src: pic, Dst: target, SrcX: 3, Width: 2, Height: 1})
+
+	if got := c.pixels(proto.Drawable(deep), 0, 0, 2, 1); !slices.Equal(got, []uint32{0x04030201, 0x80402010}) {
+		t.Fatalf("composited %#x", got)
+	}
+
+	c.ok(&proto.CompositeRedirectWindowRequest{Window: w, Update: proto.CompositeRedirectManual})
+
+	named := proto.Pixmap(c.id())
+	c.ok(&proto.CompositeNameWindowPixmapRequest{Window: w, Pixmap: named})
+	c.reply(&proto.GetGeometryRequest{Drawable: proto.Drawable(named)}, &geometry)
+
+	if geometry.Depth != 32 {
+		t.Fatalf("window pixmap depth %d", geometry.Depth)
+	}
+
+	c.ok(&proto.PolyFillRectangleRequest{Drawable: proto.Drawable(w), Gc: g, Rectangles: []proto.Rectangle{{Width: 1, Height: 1}}})
+
+	if got := c.pixels(proto.Drawable(named), 0, 0, 1, 1); got[0] != 0x11223344 {
+		t.Fatalf("window pixmap %#x", got)
+	}
+}
+
 func TestDPMS(t *testing.T) {
 	s := New(Config{Width: 20, Height: 20})
 	c := dial(t, s, binary.BigEndian, nil)

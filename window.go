@@ -16,7 +16,19 @@ const (
 )
 
 type colormap struct {
-	id proto.Colormap
+	id     proto.Colormap
+	visual proto.Visualid
+}
+
+func visualDepth(id proto.Visualid) uint8 {
+	switch id {
+	case visualID:
+		return 24
+	case argbVisual:
+		return 32
+	}
+
+	return 0
 }
 
 type selected struct {
@@ -320,8 +332,27 @@ func (s *Server) setAttributes(c *client, w *window, q *proto.ChangeWindowAttrib
 	}
 
 	if mask&proto.CWColormap != 0 && q.Colormap != proto.ColormapNone {
-		if _, ok := s.res[uint32(q.Colormap)].(*colormap); !ok {
+		cm, ok := s.res[uint32(q.Colormap)].(*colormap)
+		if !ok {
 			return bad(proto.BadColormap, uint32(q.Colormap))
+		}
+
+		if cm.visual != w.visual {
+			return bad(proto.BadMatch, 0)
+		}
+	}
+
+	if w.parent != nil && w.class == proto.WindowClassInputOutput {
+		if mask&proto.CWColormap != 0 && q.Colormap == proto.ColormapNone && w.parent.visual != w.visual {
+			return bad(proto.BadMatch, 0)
+		}
+
+		if mask&proto.CWBackPixmap != 0 && q.BackgroundPixmap == proto.BackPixmapParentRelative && w.parent.depth != w.depth {
+			return bad(proto.BadMatch, 0)
+		}
+
+		if mask&proto.CWBorderPixmap != 0 && q.BorderPixmap == proto.PixmapNone && w.parent.depth != w.depth {
+			return bad(proto.BadMatch, 0)
 		}
 	}
 
@@ -458,12 +489,26 @@ func (c *client) CreateWindow(q *proto.CreateWindowRequest) error {
 			depth = parent.depth
 		}
 
-		if depth != s.root.depth {
-			return bad(proto.BadMatch, 0)
-		}
 	}
 
-	if q.Visual != 0 && q.Visual != visualID {
+	visual := q.Visual
+	if visual == 0 {
+		visual = parent.visual
+	}
+
+	if class == proto.WindowClassInputOutput {
+		if visualDepth(visual) != depth {
+			return bad(proto.BadMatch, 0)
+		}
+
+		if visual != parent.visual && q.ValueMask&proto.CWColormap == 0 {
+			return bad(proto.BadMatch, 0)
+		}
+
+		if depth != parent.depth && q.ValueMask&(proto.CWBorderPixmap|proto.CWBorderPixel) == 0 {
+			return bad(proto.BadMatch, 0)
+		}
+	} else if visualDepth(visual) == 0 {
 		return bad(proto.BadMatch, 0)
 	}
 
@@ -481,7 +526,7 @@ func (c *client) CreateWindow(q *proto.CreateWindowRequest) error {
 		border: q.BorderWidth,
 		depth:  depth,
 		class:  class,
-		visual: visualID,
+		visual: visual,
 		attr:   defaultAttributes(),
 	}
 	w.attr.colormap = parent.attr.colormap
@@ -537,7 +582,7 @@ func (c *client) ChangeWindowAttributes(q *proto.ChangeWindowAttributesRequest) 
 	}
 
 	if q.ValueMask&(proto.CWBorderPixmap|proto.CWBorderPixel) != 0 && !w.edge.empty() {
-		c.s.paint(c.s.canvas(w), w.attr.border, w.edge, w.ox, w.oy)
+		c.s.paint(w, w.attr.border, w.edge, w.ox, w.oy)
 	}
 
 	return nil

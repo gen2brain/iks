@@ -32,6 +32,7 @@ const (
 	colormapID proto.Colormap = 0x102
 	overlayID  proto.Window   = 0x103
 	visualID   proto.Visualid = 0x21
+	argbVisual proto.Visualid = 0x22
 
 	idMask     = 0x1fffff
 	idShift    = 21
@@ -174,7 +175,7 @@ func New(cfg Config) *Server {
 	s.dirty = true
 	s.res[uint32(rootID)] = s.root
 	s.startSync()
-	s.res[uint32(colormapID)] = &colormap{id: colormapID}
+	s.res[uint32(colormapID)] = &colormap{id: colormapID, visual: visualID}
 	s.focus = focus{window: proto.Window(proto.InputFocusPointerRoot), revertTo: proto.InputFocusPointerRoot}
 	s.settle()
 
@@ -583,7 +584,15 @@ func (s *Server) setup(c *client) *proto.Setup {
 				{Depth: 1},
 				{Depth: 4},
 				{Depth: 8},
-				{Depth: 32},
+				{Depth: 32, Visuals: []proto.Visualtype{{
+					VisualId:        argbVisual,
+					Class:           proto.VisualClassTrueColor,
+					BitsPerRgbValue: 8,
+					ColormapEntries: 256,
+					RedMask:         0xff0000,
+					GreenMask:       0x00ff00,
+					BlueMask:        0x0000ff,
+				}}},
 			},
 		}},
 	}
