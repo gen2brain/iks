@@ -176,6 +176,7 @@ func (c *client) read() error {
 		}
 
 		s.settle()
+		s.refreshCursor()
 		c.flush()
 
 		for len(c.w.B) > outputLimit && !c.gone {

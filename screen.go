@@ -1,6 +1,7 @@
 package iks
 
 import (
+	"image"
 	"slices"
 
 	"github.com/gen2brain/iks/internal/proto"
@@ -151,13 +152,36 @@ func (s *Server) damaged(r rect) {
 	} else {
 		s.damage = rect{min(s.damage.x0, r.x0), min(s.damage.y0, r.y0), max(s.damage.x1, r.x1), max(s.damage.y1, r.y1)}
 	}
+
+	s.signal()
 }
 
-func (s *Server) Frame(f func(pix []uint32, width, height int)) {
+func (s *Server) signal() {
+	select {
+	case s.updates <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Server) Updates() <-chan struct{} {
+	return s.updates
+}
+
+func (s *Server) Frame(f func(pix []uint32, width, height int, damage image.Rectangle)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	f(s.fb.pix, s.fb.width, s.fb.height)
+	d := s.damage
+	s.damage = rect{}
+
+	f(s.fb.pix, s.fb.width, s.fb.height, image.Rect(d.x0, d.y0, d.x1, d.y1))
+}
+
+func (s *Server) Pointer() (x, y int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return int(s.pointer.x), int(s.pointer.y)
 }
 
 func (c *client) ClearArea(q *proto.ClearAreaRequest) error {

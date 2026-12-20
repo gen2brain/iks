@@ -13,6 +13,7 @@ type cursor struct {
 	source []bool
 	mask   []bool
 	fg, bg uint32
+	shape  *CursorImage
 }
 
 func (cu *cursor) image() []uint32 {
@@ -117,15 +118,30 @@ func (c *client) CreateGlyphCursor(q *proto.CreateGlyphCursorRequest) error {
 		}
 	}
 
-	left := int(min(sg.info.LeftSideBearing, mg.info.LeftSideBearing))
-	right := int(max(sg.info.RightSideBearing, mg.info.RightSideBearing))
-	ascent := int(max(sg.info.Ascent, mg.info.Ascent))
-	descent := int(max(sg.info.Descent, mg.info.Descent))
-
-	cu := &cursor{
-		id: q.Cid, width: right - left, height: ascent + descent, hotX: -left, hotY: ascent,
-		fg: rgb8(q.ForeRed, q.ForeGreen, q.ForeBlue), bg: rgb8(q.BackRed, q.BackGreen, q.BackBlue),
+	if q.MaskFont == proto.FontNone {
+		mg = nil
 	}
+
+	cu := glyphCursor(sg, mg)
+	cu.id = q.Cid
+	cu.fg, cu.bg = rgb8(q.ForeRed, q.ForeGreen, q.ForeBlue), rgb8(q.BackRed, q.BackGreen, q.BackBlue)
+	s.res[uint32(cu.id)] = cu
+
+	return nil
+}
+
+func glyphCursor(sg, mg *glyph) *cursor {
+	box := sg
+	if mg != nil {
+		box = mg
+	}
+
+	left := int(min(sg.info.LeftSideBearing, box.info.LeftSideBearing))
+	right := int(max(sg.info.RightSideBearing, box.info.RightSideBearing))
+	ascent := int(max(sg.info.Ascent, box.info.Ascent))
+	descent := int(max(sg.info.Descent, box.info.Descent))
+
+	cu := &cursor{width: right - left, height: ascent + descent, hotX: -left, hotY: ascent}
 	cu.source, cu.mask = make([]bool, cu.width*cu.height), make([]bool, cu.width*cu.height)
 
 	put := func(dst []bool, g *glyph) {
@@ -140,7 +156,7 @@ func (c *client) CreateGlyphCursor(q *proto.CreateGlyphCursorRequest) error {
 
 	put(cu.source, sg)
 
-	if q.MaskFont != proto.FontNone {
+	if mg != nil {
 		put(cu.mask, mg)
 	} else {
 		for i := range cu.mask {
@@ -148,9 +164,7 @@ func (c *client) CreateGlyphCursor(q *proto.CreateGlyphCursorRequest) error {
 		}
 	}
 
-	s.res[uint32(cu.id)] = cu
-
-	return nil
+	return cu
 }
 
 func (c *client) FreeCursor(q *proto.FreeCursorRequest) error {
@@ -170,6 +184,72 @@ func (c *client) RecolorCursor(q *proto.RecolorCursorRequest) error {
 	}
 
 	cu.fg, cu.bg = rgb8(q.ForeRed, q.ForeGreen, q.ForeBlue), rgb8(q.BackRed, q.BackGreen, q.BackBlue)
+	cu.shape = nil
+
+	if c.s.shown == cu {
+		c.s.shown = nil
+	}
 
 	return nil
+}
+
+type CursorImage struct {
+	Pix    []uint32
+	Width  int
+	Height int
+	HotX   int
+	HotY   int
+}
+
+const (
+	defaultCursorGlyph = 68
+	defaultCursorMask  = 69
+)
+
+func (s *Server) currentCursor() *cursor {
+	if g := s.in.pointerGrab; g != nil && g.cursor != nil {
+		return g.cursor
+	}
+
+	w := s.in.window
+	if g := s.in.pointerGrab; g != nil && !w.inferior(g.window) {
+		w = g.window
+	}
+
+	for ; w != nil; w = w.parent {
+		if w.attr.cursor != nil {
+			return w.attr.cursor
+		}
+	}
+
+	if s.arrow == nil {
+		s.arrow = &cursor{width: 1, height: 1, source: []bool{true}, mask: []bool{true}}
+
+		if fc, err := parseBDF("cursor"); err == nil && fc.glyphs[defaultCursorGlyph] != nil && fc.glyphs[defaultCursorMask] != nil {
+			s.arrow = glyphCursor(fc.glyphs[defaultCursorGlyph], fc.glyphs[defaultCursorMask])
+		}
+
+		s.arrow.bg = 0xffffff
+	}
+
+	return s.arrow
+}
+
+func (s *Server) refreshCursor() {
+	if cu := s.currentCursor(); cu != s.shown {
+		s.shown = cu
+		s.signal()
+	}
+}
+
+func (s *Server) Cursor() *CursorImage {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	cu := s.currentCursor()
+	if cu.shape == nil {
+		cu.shape = &CursorImage{Pix: cu.image(), Width: cu.width, Height: cu.height, HotX: cu.hotX, HotY: cu.hotY}
+	}
+
+	return cu.shape
 }

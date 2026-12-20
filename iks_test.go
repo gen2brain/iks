@@ -3,10 +3,12 @@ package iks
 import (
 	"bytes"
 	"encoding/binary"
+	"image"
 	"io"
 	"math/rand/v2"
 	"net"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1793,7 +1795,7 @@ func TestLimits(t *testing.T) {
 	c.ok(&proto.CopyPlaneRequest{SrcDrawable: root, DstDrawable: root, Gc: g, DstX: 50, Width: 65535, Height: 65535, BitPlane: 1})
 	c.ok(&proto.PutImageRequest{Format: proto.ImageFormatXYBitmap, Drawable: root, Gc: g, Width: 8, Height: 1, Depth: 1, Data: []byte{0x0f, 0, 0, 0}})
 
-	s.Frame(func(pix []uint32, width, height int) {
+	s.Frame(func(pix []uint32, width, height int, damage image.Rectangle) {
 		if pix[0] != 0xffffff || pix[7] != 0xabcdef || pix[60] != 0xabcdef {
 			t.Fatalf("bitmap colors on the screen: %08x %08x %08x", pix[0], pix[7], pix[60])
 		}
@@ -1818,7 +1820,7 @@ func TestLimits(t *testing.T) {
 
 	c.ok(&proto.FillPolyRequest{Drawable: root, Gc: g, CoordinateMode: proto.CoordModePrevious, Points: points})
 
-	s.Frame(func(pix []uint32, width, height int) {
+	s.Frame(func(pix []uint32, width, height int, damage image.Rectangle) {
 		for i, v := range pix {
 			if v&^0xffffff != 0 {
 				t.Fatalf("pixel %d of the screen is %08x", i, v)
@@ -1947,4 +1949,94 @@ func TestReview(t *testing.T) {
 	s.Button(2, true)
 	c.input(&proto.ButtonPressEvent{Detail: 2, Root: root, Event: w, RootX: 18, RootY: 15, EventX: 6, EventY: 3, State: proto.KeyButMaskShift, SameScreen: true})
 	d.quiet()
+}
+
+func TestOutput(t *testing.T) {
+	s := New(Config{Width: 100, Height: 100})
+	c := dial(t, s, binary.LittleEndian, nil)
+	root := c.setup.Roots[0].Root
+
+	drain := func() bool {
+		select {
+		case <-s.Updates():
+			return true
+		default:
+			return false
+		}
+	}
+
+	damage := func() image.Rectangle {
+		var r image.Rectangle
+		s.Frame(func(pix []uint32, width, height int, damage image.Rectangle) { r = damage })
+
+		return r
+	}
+
+	c.sync()
+	drain()
+	damage()
+
+	arrow := s.Cursor()
+	if arrow.Width != 10 || arrow.Height != 16 || arrow.HotX != 1 || arrow.HotY != 1 || arrow.Pix[0] != 0xffffffff || arrow.Pix[arrow.Width+1] != 0xff000000 {
+		t.Fatalf("default cursor %dx%d hot %d,%d: %08x", arrow.Width, arrow.Height, arrow.HotX, arrow.HotY, arrow.Pix[:12])
+	}
+
+	w := c.window(root, 20, 30, 10, 10, 0)
+	c.ok(&proto.ChangeWindowAttributesRequest{Window: w, ValueMask: proto.CWBackPixel, BackgroundPixel: 0x123456})
+	c.ok(&proto.MapWindowRequest{Window: w})
+	c.sync()
+
+	if !drain() {
+		t.Fatal("no update after a window was mapped")
+	}
+
+	if got := damage(); got != image.Rect(20, 30, 30, 40) {
+		t.Fatalf("damage %v", got)
+	}
+
+	if got := damage(); !got.Empty() {
+		t.Fatalf("damage %v after it was read", got)
+	}
+
+	c.sync()
+
+	if drain() {
+		t.Fatal("an update without a change")
+	}
+
+	fonts := proto.Font(c.id())
+	c.ok(&proto.OpenFontRequest{Fid: fonts, Name: "cursor"})
+
+	cross := proto.Cursor(c.id())
+	c.ok(&proto.CreateGlyphCursorRequest{Cid: cross, SourceFont: fonts, MaskFont: fonts, SourceChar: 34, MaskChar: 35, ForeRed: 0xffff})
+	c.ok(&proto.ChangeWindowAttributesRequest{Window: w, ValueMask: proto.CWCursor, Cursor: cross})
+	c.sync()
+
+	if drain() || s.Cursor() != arrow {
+		t.Fatal("the cursor changed with the pointer outside the window")
+	}
+
+	s.Motion(25, 35)
+
+	shape := s.Cursor()
+	if !drain() || shape == arrow || !slices.Contains(shape.Pix, 0xffff0000) {
+		t.Fatal("the window's cursor is not shown")
+	}
+
+	if x, y := s.Pointer(); x != 25 || y != 35 {
+		t.Fatalf("pointer at %d,%d", x, y)
+	}
+
+	c.ok(&proto.RecolorCursorRequest{Cursor: cross, ForeGreen: 0xffff})
+	c.sync()
+
+	if recolored := s.Cursor(); !drain() || recolored == shape || !slices.Contains(recolored.Pix, 0xff00ff00) {
+		t.Fatal("the cursor was not recolored")
+	}
+
+	s.Motion(50, 50)
+
+	if !drain() || s.Cursor() != arrow {
+		t.Fatal("the default cursor did not come back")
+	}
 }

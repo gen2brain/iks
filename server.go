@@ -70,6 +70,9 @@ type Server struct {
 	in       inputState
 	dirty    bool
 	damage   rect
+	updates  chan struct{}
+	arrow    *cursor
+	shown    *cursor
 }
 
 func New(cfg Config) *Server {
@@ -94,6 +97,7 @@ func New(cfg Config) *Server {
 	}
 
 	s.grab = sync.NewCond(&s.mu)
+	s.updates = make(chan struct{}, 1)
 	s.keys = newKeyboard()
 	s.mouse = pointerControl{buttons: []uint8{1, 2, 3, 4, 5, 6, 7, 8, 9}, numerator: 2, denominator: 1, threshold: 4}
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"errors"
 	"flag"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -19,13 +21,28 @@ import (
 func shot(server *iks.Server, name string) error {
 	var img *image.NRGBA
 
-	server.Frame(func(pix []uint32, width, height int) {
+	server.Frame(func(pix []uint32, width, height int, damage image.Rectangle) {
 		img = image.NewNRGBA(image.Rect(0, 0, width, height))
 
 		for i, v := range pix {
 			img.Pix[i*4], img.Pix[i*4+1], img.Pix[i*4+2], img.Pix[i*4+3] = byte(v>>16), byte(v>>8), byte(v), 0xff
 		}
 	})
+
+	cur := server.Cursor()
+	px, py := server.Pointer()
+
+	for y := range cur.Height {
+		for x := range cur.Width {
+			v := cur.Pix[y*cur.Width+x]
+			at := image.Pt(px-cur.HotX+x, py-cur.HotY+y)
+
+			if v>>24 != 0 && at.In(img.Rect) {
+				i := img.PixOffset(at.X, at.Y)
+				img.Pix[i], img.Pix[i+1], img.Pix[i+2] = byte(v>>16), byte(v>>8), byte(v)
+			}
+		}
+	}
 
 	f, err := os.Create(name)
 	if err != nil {
@@ -40,11 +57,63 @@ func shot(server *iks.Server, name string) error {
 	return f.Close()
 }
 
+func control(server *iks.Server, name string) {
+	f, err := os.Open(name)
+	if err != nil {
+		log.Print(err)
+		return
+	}
+
+	defer f.Close()
+
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		args := strings.Fields(sc.Text())
+		if len(args) == 0 {
+			continue
+		}
+
+		var a, b int
+
+		switch args[0] {
+		case "motion":
+			if _, err := fmt.Sscan(strings.Join(args[1:], " "), &a, &b); err == nil {
+				server.Motion(a, b)
+			}
+		case "button", "key":
+			if _, err := fmt.Sscan(strings.Join(args[1:], " "), &a, &b); err != nil {
+				continue
+			}
+
+			if args[0] == "button" {
+				server.Button(a, b != 0)
+			} else {
+				server.Key(a, b != 0)
+			}
+		case "sleep":
+			if _, err := fmt.Sscan(strings.Join(args[1:], " "), &a); err == nil {
+				time.Sleep(time.Duration(a) * time.Millisecond)
+			}
+		case "shot":
+			if len(args) > 1 {
+				if err := shot(server, args[1]); err != nil {
+					log.Print(err)
+				}
+			}
+		}
+	}
+
+	if err := sc.Err(); err != nil {
+		log.Print(err)
+	}
+}
+
 func main() {
 	socket := flag.String("socket", "", "unix socket to listen on")
 	display := flag.Int("display", -1, "display number: listen on /tmp/.X11-unix/X<n>")
 	size := flag.String("size", "1024x768", "screen size")
 	png := flag.String("shot", "", "PNG file written on SIGUSR1")
+	script := flag.String("control", "", "file or FIFO with input commands: motion X Y, button N 0|1, key CODE 0|1, sleep MS, shot FILE")
 	verbose := flag.Bool("v", false, "log connections")
 	flag.Parse()
 
@@ -85,6 +154,10 @@ func main() {
 				}
 			}
 		}()
+	}
+
+	if *script != "" {
+		go control(server, *script)
 	}
 
 	for {
