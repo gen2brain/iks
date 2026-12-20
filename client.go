@@ -221,55 +221,6 @@ const (
 	opBigRequests = 128
 )
 
-var extensions = []struct {
-	name   string
-	opcode uint8
-}{
-	{"BIG-REQUESTS", opBigRequests},
-}
-
-func (c *client) extension(opcode, minor uint8, r *proto.Reader) error {
-	switch opcode {
-	case opBigRequests:
-		if minor != 0 {
-			return bad(proto.BadRequest, 0)
-		}
-
-		if !r.Done() {
-			return proto.ErrLength
-		}
-
-		c.big = true
-
-		start := c.w.BeginReply(0, uint16(c.seq))
-		c.w.U32(maxBigRequest)
-		c.w.EndReply(start)
-
-		return nil
-	}
-
-	return bad(proto.BadRequest, 0)
-}
-
-func (c *client) QueryExtension(q *proto.QueryExtensionRequest) (*proto.QueryExtensionReply, error) {
-	for _, e := range extensions {
-		if e.name == q.Name {
-			return &proto.QueryExtensionReply{Present: true, MajorOpcode: e.opcode}, nil
-		}
-	}
-
-	return &proto.QueryExtensionReply{}, nil
-}
-
-func (c *client) ListExtensions(q *proto.ListExtensionsRequest) (*proto.ListExtensionsReply, error) {
-	reply := &proto.ListExtensionsReply{}
-	for _, e := range extensions {
-		reply.Names = append(reply.Names, proto.Str{Name: e.name})
-	}
-
-	return reply, nil
-}
-
 func (c *client) NoOperation(q *proto.NoOperationRequest) error { return nil }
 
 func (c *client) GrabServer(q *proto.GrabServerRequest) error {

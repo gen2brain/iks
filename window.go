@@ -40,22 +40,24 @@ type attributes struct {
 }
 
 type window struct {
-	id       proto.Window
-	parent   *window
-	children []*window
-	x, y     int16
-	width    uint16
-	height   uint16
-	border   uint16
-	depth    uint8
-	class    uint16
-	visual   proto.Visualid
-	mapped   bool
-	dead     bool
-	attr     attributes
-	selects  []selected
-	props    []*property
-	grabs    []*passiveGrab
+	id           proto.Window
+	parent       *window
+	children     []*window
+	x, y         int16
+	width        uint16
+	height       uint16
+	border       uint16
+	depth        uint8
+	class        uint16
+	visual       proto.Visualid
+	mapped       bool
+	dead         bool
+	attr         attributes
+	selects      []selected
+	props        []*property
+	grabs        []*passiveGrab
+	shape        [3]*region
+	shapeSelects []*client
 
 	ox, oy     int
 	vis        region
@@ -167,8 +169,7 @@ func (w *window) childAt(x, y int) *window {
 			continue
 		}
 
-		cx, cy := int(child.x), int(child.y)
-		if x >= cx && y >= cy && x < cx+int(child.width)+2*int(child.border) && y < cy+int(child.height)+2*int(child.border) {
+		if child.hit(x-int(child.x)-int(child.border), y-int(child.y)-int(child.border)) {
 			return child
 		}
 	}
@@ -206,6 +207,7 @@ func overlaps(a, b *window) bool {
 
 func (s *Server) unselect(w *window, c *client) {
 	w.selects = slices.DeleteFunc(w.selects, func(sel selected) bool { return sel.c == c })
+	w.shapeSelects = slices.DeleteFunc(w.shapeSelects, func(o *client) bool { return o == c })
 
 	for _, child := range w.children {
 		s.unselect(child, c)

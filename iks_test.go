@@ -233,7 +233,7 @@ func (c *testClient) event(want proto.Event) {
 	p := c.events[0]
 	c.events = c.events[1:]
 
-	got := proto.NewEvent(p[0] & 0x7f)
+	got := newEvent(p[0] & 0x7f)
 	if got == nil {
 		c.t.Fatalf("unknown event %d", p[0])
 	}
@@ -243,6 +243,16 @@ func (c *testClient) event(want proto.Event) {
 	if !reflect.DeepEqual(got, want) {
 		c.t.Fatalf("event\n got %T %+v\nwant %T %+v", got, got, want, want)
 	}
+}
+
+func newEvent(code uint8) proto.Event {
+	for _, f := range []func(uint8) proto.Event{proto.NewEvent, proto.NewShapeEvent} {
+		if ev := f(code); ev != nil {
+			return ev
+		}
+	}
+
+	return nil
 }
 
 func (c *testClient) quiet() {
@@ -1419,11 +1429,13 @@ func (c *testClient) input(want proto.Event) {
 	p := c.events[0]
 	c.events = c.events[1:]
 
-	got := proto.NewEvent(p[0] & 0x7f)
+	got := newEvent(p[0] & 0x7f)
 	got.Decode(proto.NewReader(c.order, p))
 
-	if f := reflect.ValueOf(got).Elem().FieldByName("Time"); f.IsValid() {
-		f.SetUint(0)
+	for _, name := range []string{"Time", "ServerTime"} {
+		if f := reflect.ValueOf(got).Elem().FieldByName(name); f.IsValid() {
+			f.SetUint(0)
+		}
 	}
 
 	if !reflect.DeepEqual(got, want) {
@@ -2038,5 +2050,124 @@ func TestOutput(t *testing.T) {
 
 	if !drain() || s.Cursor() != arrow {
 		t.Fatal("the default cursor did not come back")
+	}
+}
+
+func TestShape(t *testing.T) {
+	s := New(Config{Width: 20, Height: 20})
+	c := dial(t, s, binary.BigEndian, nil)
+	root := c.setup.Roots[0].Root
+	colors := map[uint32]byte{0: '.', 0x111111: 'a', 0xffffff: '#'}
+
+	var ext proto.QueryExtensionReply
+
+	c.reply(&proto.QueryExtensionRequest{Name: "SHAPE"}, &ext)
+	if !ext.Present || ext.MajorOpcode != proto.ShapeMajorOpcode || ext.FirstEvent != proto.ShapeFirstEvent {
+		t.Fatalf("extension %+v", ext)
+	}
+
+	var version proto.ShapeQueryVersionReply
+
+	c.reply(&proto.ShapeQueryVersionRequest{}, &version)
+	if version.MajorVersion != 1 || version.MinorVersion != 1 {
+		t.Fatalf("version %+v", version)
+	}
+
+	w := proto.Window(c.id())
+	c.ok(&proto.CreateWindowRequest{Wid: w, Parent: root, X: 1, Y: 1, Width: 6, Height: 4, BorderWidth: 1,
+		ValueMask: proto.CWBackPixel | proto.CWBorderPixel, BackgroundPixel: 0x111111, BorderPixel: 0xffffff})
+	c.ok(&proto.MapWindowRequest{Window: w})
+	c.ok(&proto.ShapeSelectInputRequest{DestinationWindow: w, Enable: true})
+
+	c.ok(&proto.ShapeRectanglesRequest{Operation: proto.ShapeSOSet, DestinationKind: proto.ShapeSKBounding, DestinationWindow: w,
+		Rectangles: []proto.Rectangle{{X: -1, Y: -1, Width: 4, Height: 3}, {X: 2, Y: 1, Width: 3, Height: 2}}})
+	c.input(&proto.ShapeNotifyEvent{ShapeKind: proto.ShapeSKBounding, AffectedWindow: w, ExtentsX: -1, ExtentsY: -1, ExtentsWidth: 6, ExtentsHeight: 4, Shaped: true})
+
+	same(t, "shaped", c.picture(proto.Drawable(root), 0, 0, 10, 8, colors), ""+
+		"..........\n"+
+		".####.....\n"+
+		".#aaa.....\n"+
+		".#aaaaa...\n"+
+		"....aaa...\n"+
+		"..........\n"+
+		"..........\n"+
+		"..........")
+
+	var pointer proto.QueryPointerReply
+
+	s.Motion(6, 2)
+	c.reply(&proto.QueryPointerRequest{Window: root}, &pointer)
+
+	if pointer.Child != proto.WindowNone {
+		t.Fatal("the pointer is in the window outside its shape")
+	}
+
+	s.Motion(6, 4)
+	c.reply(&proto.QueryPointerRequest{Window: root}, &pointer)
+
+	if pointer.Child != w {
+		t.Fatal("the pointer is not in the window inside its shape")
+	}
+
+	c.ok(&proto.ShapeRectanglesRequest{Operation: proto.ShapeSOSet, DestinationKind: proto.ShapeSKInput, DestinationWindow: w})
+	c.input(&proto.ShapeNotifyEvent{ShapeKind: proto.ShapeSKInput, AffectedWindow: w, Shaped: true})
+	c.reply(&proto.QueryPointerRequest{Window: root}, &pointer)
+
+	if pointer.Child != proto.WindowNone {
+		t.Fatal("the pointer is in a window with an empty input shape")
+	}
+
+	var extents proto.ShapeQueryExtentsReply
+
+	c.reply(&proto.ShapeQueryExtentsRequest{DestinationWindow: w}, &extents)
+	if !extents.BoundingShaped || extents.ClipShaped || extents.BoundingShapeExtentsWidth != 6 || extents.ClipShapeExtentsWidth != 6 || extents.ClipShapeExtentsX != 0 {
+		t.Fatalf("extents %+v", extents)
+	}
+
+	var rects proto.ShapeGetRectanglesReply
+
+	c.reply(&proto.ShapeGetRectanglesRequest{Window: w, SourceKind: proto.ShapeSKBounding}, &rects)
+	if !reflect.DeepEqual(rects.Rectangles, []proto.Rectangle{{X: -1, Y: -1, Width: 4, Height: 2}, {X: -1, Y: 1, Width: 6, Height: 1}, {X: 2, Y: 2, Width: 3, Height: 1}}) {
+		t.Fatalf("rectangles %+v", rects.Rectangles)
+	}
+
+	mask := proto.Pixmap(c.id())
+	c.ok(&proto.CreatePixmapRequest{Depth: 24, Pid: mask, Drawable: proto.Drawable(root), Width: 4, Height: 4})
+	c.fail(&proto.ShapeMaskRequest{Operation: proto.ShapeSOSet, DestinationKind: proto.ShapeSKBounding, DestinationWindow: w, SourceBitmap: mask}, proto.BadMatch)
+	c.fail(&proto.ShapeMaskRequest{Operation: 9, DestinationKind: proto.ShapeSKBounding, DestinationWindow: w}, proto.BadValue)
+
+	c.ok(&proto.ShapeMaskRequest{Operation: proto.ShapeSOSet, DestinationKind: proto.ShapeSKBounding, DestinationWindow: w})
+	c.input(&proto.ShapeNotifyEvent{ShapeKind: proto.ShapeSKBounding, AffectedWindow: w, ExtentsX: -1, ExtentsY: -1, ExtentsWidth: 8, ExtentsHeight: 6})
+
+	same(t, "unshaped", c.picture(proto.Drawable(root), 0, 0, 10, 8, colors), ""+
+		"..........\n"+
+		".########.\n"+
+		".#aaaaaa#.\n"+
+		".#aaaaaa#.\n"+
+		".#aaaaaa#.\n"+
+		".#aaaaaa#.\n"+
+		".########.\n"+
+		"..........")
+
+	var ids proto.XCMiscGetXIDRangeReply
+
+	c.reply(&proto.XCMiscGetXIDRangeRequest{}, &ids)
+	if ids.StartId != uint32(mask)+1 || ids.Count != c.setup.ResourceIdMask-(uint32(mask)&c.setup.ResourceIdMask) {
+		t.Fatalf("free ids %+v after %x", ids, mask)
+	}
+
+	var list proto.XCMiscGetXIDListReply
+
+	c.reply(&proto.XCMiscGetXIDListRequest{Count: 3}, &list)
+	if len(list.Ids) != 3 || list.Ids[0] != c.setup.ResourceIdBase || slices.Contains(list.Ids, uint32(w)) {
+		t.Fatalf("id list %x", list.Ids)
+	}
+
+	c.send(&proto.ShapeOffsetRequest{DestinationWindow: w})
+	c.conn.Write([]byte{proto.ShapeMajorOpcode, 99, 0, 1})
+	c.seq++
+
+	if p := c.answer(); p[0] != 0 || p[1] != proto.BadRequest || p[10] != proto.ShapeMajorOpcode || c.order.Uint16(p[8:]) != 99 {
+		t.Fatalf("unknown minor opcode: % x", p)
 	}
 }

@@ -60,7 +60,34 @@ func fix(rng *rand.Rand, v any) {
 	}
 }
 
+type protocol struct {
+	name        string
+	extension   bool
+	NewRequest  func(uint8) Request
+	NewReply    func(uint8) Reply
+	NewEvent    func(uint8) Event
+	RequestName func(uint8) string
+	requests    int
+	replies     int
+	events      int
+}
+
+var protocols = []protocol{
+	{"core", false, NewRequest, NewReply, NewEvent, RequestName, 120, 40, 33},
+	{"XC-MISC", true, NewXCMiscRequest, NewXCMiscReply, NewXCMiscEvent, XCMiscRequestName, 3, 3, 0},
+	{"SHAPE", true, NewShapeRequest, NewShapeReply, NewShapeEvent, ShapeRequestName, 9, 4, 1},
+}
+
 func TestRequests(t *testing.T) {
+	for _, p := range protocols {
+		p.testRequests(t)
+		p.testReplies(t)
+		p.testEvents(t)
+	}
+}
+
+func (p protocol) testRequests(t *testing.T) {
+	NewRequest, RequestName := p.NewRequest, p.RequestName
 	rng := rand.New(rand.NewPCG(1, 2))
 	count := 0
 
@@ -80,7 +107,11 @@ func TestRequests(t *testing.T) {
 				w := NewWriter(order)
 				q0.Encode(w)
 
-				if len(w.B)%4 != 0 || w.B[0] != uint8(opcode) || int(order.Uint16(w.B[2:]))*4 != len(w.B) {
+				if p.extension && w.B[1] != uint8(opcode) {
+					t.Fatalf("%s: minor opcode %d", RequestName(uint8(opcode)), w.B[1])
+				}
+
+				if len(w.B)%4 != 0 || w.B[0] != q0.Opcode() || int(order.Uint16(w.B[2:]))*4 != len(w.B) {
 					t.Fatalf("%s: bad header % x", RequestName(uint8(opcode)), w.B[:4])
 				}
 
@@ -109,12 +140,13 @@ func TestRequests(t *testing.T) {
 		}
 	}
 
-	if count != 120 {
-		t.Fatalf("%d core requests, want 120", count)
+	if count != p.requests {
+		t.Fatalf("%s: %d requests, want %d", p.name, count, p.requests)
 	}
 }
 
-func TestReplies(t *testing.T) {
+func (p protocol) testReplies(t *testing.T) {
+	NewReply, RequestName := p.NewReply, p.RequestName
 	rng := rand.New(rand.NewPCG(3, 4))
 	count := 0
 
@@ -163,12 +195,13 @@ func TestReplies(t *testing.T) {
 		}
 	}
 
-	if count != 40 {
-		t.Fatalf("%d replies, want 40", count)
+	if count != p.replies {
+		t.Fatalf("%s: %d replies, want %d", p.name, count, p.replies)
 	}
 }
 
-func TestEvents(t *testing.T) {
+func (p protocol) testEvents(t *testing.T) {
+	NewEvent := p.NewEvent
 	rng := rand.New(rand.NewPCG(5, 6))
 	count := 0
 
@@ -206,8 +239,8 @@ func TestEvents(t *testing.T) {
 		}
 	}
 
-	if count != 33 {
-		t.Fatalf("%d events, want 33", count)
+	if count != p.events {
+		t.Fatalf("%s: %d events, want %d", p.name, count, p.events)
 	}
 }
 

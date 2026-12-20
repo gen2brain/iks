@@ -55,9 +55,14 @@ func (s *Server) layout(w *window, avail region, within rect, px, py int) {
 	box := rect{ox, oy, ox + int(w.width), oy + int(w.height)}
 	innerRect := rectRegion(box)
 
-	outer := avail.intersect(rectRegion(full))
+	outline := w.outline(ox, oy)
+	outer := avail.intersect(outline)
 	inner := outer.intersect(innerRect)
 	edge := outer.subtract(innerRect)
+
+	if sh := w.shape[proto.ShapeSKClip]; sh != nil {
+		inner = inner.intersect(sh.translate(ox, oy))
+	}
 
 	rest := inner
 
@@ -68,7 +73,7 @@ func (s *Server) layout(w *window, avail region, within rect, px, py int) {
 		}
 
 		s.layout(child, rest, box.intersect(within), ox, oy)
-		rest = rest.subtract(rectRegion(child.outerRect(ox, oy)))
+		rest = rest.subtract(child.outline(ox+int(child.x)+int(child.border), oy+int(child.y)+int(child.border)))
 	}
 
 	exposed, edgeExposed := rest, edge
@@ -85,7 +90,7 @@ func (s *Server) layout(w *window, avail region, within rect, px, py int) {
 	switch {
 	case outer.empty():
 		state = proto.VisibilityFullyObscured
-	case outer.equal(rectRegion(full.intersect(within))):
+	case outer.equal(outline.intersect(rectRegion(within))):
 		state = proto.VisibilityUnobscured
 	}
 

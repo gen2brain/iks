@@ -1,0 +1,121 @@
+package iks
+
+import (
+	"slices"
+
+	"github.com/gen2brain/iks/internal/proto"
+)
+
+var extensions = []struct {
+	name       string
+	opcode     uint8
+	firstEvent uint8
+	firstError uint8
+}{
+	{"BIG-REQUESTS", opBigRequests, 0, 0},
+	{proto.XCMiscName, proto.XCMiscMajorOpcode, proto.XCMiscFirstEvent, proto.XCMiscFirstError},
+	{proto.ShapeName, proto.ShapeMajorOpcode, proto.ShapeFirstEvent, proto.ShapeFirstError},
+}
+
+const maxIDList = 1 << 16
+
+func (c *client) extension(opcode, minor uint8, r *proto.Reader) error {
+	switch opcode {
+	case opBigRequests:
+		if minor != 0 {
+			return bad(proto.BadRequest, 0)
+		}
+
+		if !r.Done() {
+			return proto.ErrLength
+		}
+
+		c.big = true
+
+		start := c.w.BeginReply(0, uint16(c.seq))
+		c.w.U32(maxBigRequest)
+		c.w.EndReply(start)
+
+		return nil
+	case proto.XCMiscMajorOpcode:
+		return proto.DispatchXCMisc(c, minor, r, c.w, uint16(c.seq))
+	case proto.ShapeMajorOpcode:
+		return proto.DispatchShape(c, minor, r, c.w, uint16(c.seq))
+	}
+
+	return bad(proto.BadRequest, 0)
+}
+
+func (c *client) QueryExtension(q *proto.QueryExtensionRequest) (*proto.QueryExtensionReply, error) {
+	for _, e := range extensions {
+		if e.name == q.Name {
+			return &proto.QueryExtensionReply{Present: true, MajorOpcode: e.opcode, FirstEvent: e.firstEvent, FirstError: e.firstError}, nil
+		}
+	}
+
+	return &proto.QueryExtensionReply{}, nil
+}
+
+func (c *client) ListExtensions(q *proto.ListExtensionsRequest) (*proto.ListExtensionsReply, error) {
+	reply := &proto.ListExtensionsReply{}
+	for _, e := range extensions {
+		reply.Names = append(reply.Names, proto.Str{Name: e.name})
+	}
+
+	return reply, nil
+}
+
+func (c *client) XCMiscGetVersion(q *proto.XCMiscGetVersionRequest) (*proto.XCMiscGetVersionReply, error) {
+	return &proto.XCMiscGetVersionReply{ServerMajorVersion: 1, ServerMinorVersion: 1}, nil
+}
+
+func (c *client) used() []uint32 {
+	var ids []uint32
+
+	for id := range c.s.res {
+		if id&^idMask == c.base {
+			ids = append(ids, id)
+		}
+	}
+
+	slices.Sort(ids)
+
+	return ids
+}
+
+func (c *client) XCMiscGetXIDRange(q *proto.XCMiscGetXIDRangeRequest) (*proto.XCMiscGetXIDRangeReply, error) {
+	reply := &proto.XCMiscGetXIDRangeReply{}
+	next := c.base
+
+	gap := func(end uint32) {
+		if end-next > reply.Count {
+			reply.StartId, reply.Count = next, end-next
+		}
+	}
+
+	for _, id := range c.used() {
+		gap(id)
+		next = id + 1
+	}
+
+	gap(c.base + idMask + 1)
+
+	return reply, nil
+}
+
+func (c *client) XCMiscGetXIDList(q *proto.XCMiscGetXIDListRequest) (*proto.XCMiscGetXIDListReply, error) {
+	reply := &proto.XCMiscGetXIDListReply{}
+	used := c.used()
+	want := min(q.Count, maxIDList)
+
+	for id := c.base; id <= c.base+idMask && uint32(len(reply.Ids)) < want; id++ {
+		if len(used) > 0 && used[0] == id {
+			used = used[1:]
+			continue
+		}
+
+		reply.Ids = append(reply.Ids, id)
+	}
+
+	return reply, nil
+}
