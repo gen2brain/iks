@@ -3527,8 +3527,14 @@ func (v *XkbPerClientFlagsReply) Decode(r *Reader) {
 }
 
 type XkbListComponentsRequest struct {
-	DeviceSpec XkbDeviceSpec
-	MaxNames   uint16
+	DeviceSpec    XkbDeviceSpec
+	MaxNames      uint16
+	KeymapsSpec   string
+	KeycodesSpec  string
+	TypesSpec     string
+	CompatMapSpec string
+	SymbolsSpec   string
+	GeometrySpec  string
 }
 
 func (v *XkbListComponentsRequest) Opcode() uint8 { return XkbMajorOpcode }
@@ -3538,12 +3544,36 @@ func (v *XkbListComponentsRequest) Minor() uint8 { return XkbOpListComponents }
 func (v *XkbListComponentsRequest) Decode(r *Reader, _ uint8) {
 	v.DeviceSpec = XkbDeviceSpec(r.U16())
 	v.MaxNames = r.U16()
+	nKeymapsSpecLen := int64(r.U8())
+	v.KeymapsSpec = r.String(nKeymapsSpecLen)
+	nKeycodesSpecLen := int64(r.U8())
+	v.KeycodesSpec = r.String(nKeycodesSpecLen)
+	nTypesSpecLen := int64(r.U8())
+	v.TypesSpec = r.String(nTypesSpecLen)
+	nCompatMapSpecLen := int64(r.U8())
+	v.CompatMapSpec = r.String(nCompatMapSpecLen)
+	nSymbolsSpecLen := int64(r.U8())
+	v.SymbolsSpec = r.String(nSymbolsSpecLen)
+	nGeometrySpecLen := int64(r.U8())
+	v.GeometrySpec = r.String(nGeometrySpecLen)
 }
 
 func (v *XkbListComponentsRequest) Encode(w *Writer) {
 	start := w.BeginRequest(XkbMajorOpcode, XkbOpListComponents)
 	w.U16(uint16(v.DeviceSpec))
 	w.U16(v.MaxNames)
+	w.U8(uint8(len(v.KeymapsSpec)))
+	w.String(v.KeymapsSpec)
+	w.U8(uint8(len(v.KeycodesSpec)))
+	w.String(v.KeycodesSpec)
+	w.U8(uint8(len(v.TypesSpec)))
+	w.String(v.TypesSpec)
+	w.U8(uint8(len(v.CompatMapSpec)))
+	w.String(v.CompatMapSpec)
+	w.U8(uint8(len(v.SymbolsSpec)))
+	w.String(v.SymbolsSpec)
+	w.U8(uint8(len(v.GeometrySpec)))
+	w.String(v.GeometrySpec)
 	w.EndRequest(start)
 }
 
@@ -3630,10 +3660,16 @@ func (v *XkbListComponentsReply) Decode(r *Reader) {
 }
 
 type XkbGetKbdByNameRequest struct {
-	DeviceSpec XkbDeviceSpec
-	Need       uint16
-	Want       uint16
-	Load       bool
+	DeviceSpec    XkbDeviceSpec
+	Need          uint16
+	Want          uint16
+	Load          bool
+	KeymapsSpec   string
+	KeycodesSpec  string
+	TypesSpec     string
+	CompatMapSpec string
+	SymbolsSpec   string
+	GeometrySpec  string
 }
 
 func (v *XkbGetKbdByNameRequest) Opcode() uint8 { return XkbMajorOpcode }
@@ -3646,6 +3682,18 @@ func (v *XkbGetKbdByNameRequest) Decode(r *Reader, _ uint8) {
 	v.Want = r.U16()
 	v.Load = r.U8() != 0
 	r.Skip(1)
+	nKeymapsSpecLen := int64(r.U8())
+	v.KeymapsSpec = r.String(nKeymapsSpecLen)
+	nKeycodesSpecLen := int64(r.U8())
+	v.KeycodesSpec = r.String(nKeycodesSpecLen)
+	nTypesSpecLen := int64(r.U8())
+	v.TypesSpec = r.String(nTypesSpecLen)
+	nCompatMapSpecLen := int64(r.U8())
+	v.CompatMapSpec = r.String(nCompatMapSpecLen)
+	nSymbolsSpecLen := int64(r.U8())
+	v.SymbolsSpec = r.String(nSymbolsSpecLen)
+	nGeometrySpecLen := int64(r.U8())
+	v.GeometrySpec = r.String(nGeometrySpecLen)
 }
 
 func (v *XkbGetKbdByNameRequest) Encode(w *Writer) {
@@ -3655,6 +3703,18 @@ func (v *XkbGetKbdByNameRequest) Encode(w *Writer) {
 	w.U16(v.Want)
 	w.Bool(v.Load)
 	w.Zero(1)
+	w.U8(uint8(len(v.KeymapsSpec)))
+	w.String(v.KeymapsSpec)
+	w.U8(uint8(len(v.KeycodesSpec)))
+	w.String(v.KeycodesSpec)
+	w.U8(uint8(len(v.TypesSpec)))
+	w.String(v.TypesSpec)
+	w.U8(uint8(len(v.CompatMapSpec)))
+	w.String(v.CompatMapSpec)
+	w.U8(uint8(len(v.SymbolsSpec)))
+	w.String(v.SymbolsSpec)
+	w.U8(uint8(len(v.GeometrySpec)))
+	w.String(v.GeometrySpec)
 	w.EndRequest(start)
 }
 

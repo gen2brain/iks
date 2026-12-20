@@ -1028,6 +1028,8 @@ func (s *Server) inject(in input) {
 	s.locked("input", func() {
 		if !s.closed {
 			s.syncInput()
+			s.dpmsLevel(proto.DPMSDPMSModeOn)
+			s.saverInput()
 			s.enqueue(in)
 			s.settle()
 			s.refreshCursor()
@@ -1558,6 +1560,12 @@ func (c *client) ForceScreenSaver(q *proto.ForceScreenSaverRequest) error {
 	if q.Mode > proto.ScreenSaverActive {
 		return bad(proto.BadValue, uint32(q.Mode))
 	}
+
+	if q.Mode == proto.ScreenSaverReset {
+		c.s.syncInput()
+	}
+
+	c.s.saverSet(q.Mode == proto.ScreenSaverActive, true)
 
 	return nil
 }

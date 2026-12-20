@@ -25,6 +25,9 @@ var extensions = []struct {
 	{proto.SyncName, proto.SyncMajorOpcode, proto.SyncFirstEvent, proto.SyncFirstError},
 	{proto.CompositeName, proto.CompositeMajorOpcode, proto.CompositeFirstEvent, proto.CompositeFirstError},
 	{proto.DamageName, proto.DamageMajorOpcode, proto.DamageFirstEvent, proto.DamageFirstError},
+	{proto.DPMSName, proto.DPMSMajorOpcode, proto.DPMSFirstEvent, proto.DPMSFirstError},
+	{proto.ResName, proto.ResMajorOpcode, proto.ResFirstEvent, proto.ResFirstError},
+	{proto.ScreenSaverName, proto.ScreenSaverMajorOpcode, proto.ScreenSaverFirstEvent, proto.ScreenSaverFirstError},
 }
 
 func requestName(opcode, minor uint8) string {
@@ -55,6 +58,12 @@ func requestName(opcode, minor uint8) string {
 		name = proto.CompositeRequestName(minor)
 	case proto.DamageMajorOpcode:
 		name = proto.DamageRequestName(minor)
+	case proto.DPMSMajorOpcode:
+		name = proto.DPMSRequestName(minor)
+	case proto.ResMajorOpcode:
+		name = proto.ResRequestName(minor)
+	case proto.ScreenSaverMajorOpcode:
+		name = proto.ScreenSaverRequestName(minor)
 	default:
 		name = proto.RequestName(opcode)
 	}
@@ -108,6 +117,12 @@ func (c *client) extension(opcode, minor uint8, r *proto.Reader) error {
 		return proto.DispatchComposite(c, minor, r, c.w, uint16(c.seq))
 	case proto.DamageMajorOpcode:
 		return proto.DispatchDamage(c, minor, r, c.w, uint16(c.seq))
+	case proto.DPMSMajorOpcode:
+		return proto.DispatchDPMS(c, minor, r, c.w, uint16(c.seq))
+	case proto.ResMajorOpcode:
+		return proto.DispatchRes(c, minor, r, c.w, uint16(c.seq))
+	case proto.ScreenSaverMajorOpcode:
+		return proto.DispatchScreenSaver(c, minor, r, c.w, uint16(c.seq))
 	}
 
 	return bad(proto.BadRequest, 0)

@@ -369,6 +369,7 @@ func (c *client) SetScreenSaver(q *proto.SetScreenSaverRequest) error {
 	saver := &c.s.saver
 	saver.Timeout, saver.Interval = uint16(max(q.Timeout, 0)), uint16(max(q.Interval, 0))
 	saver.PreferBlanking, saver.AllowExposures = q.PreferBlanking&1, q.AllowExposures&1
+	c.s.saverArm()
 
 	return nil
 }

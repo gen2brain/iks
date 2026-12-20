@@ -101,6 +101,7 @@ type gen struct {
 	subs     []message
 	header   string
 	prefix   string
+	prefixes map[string]string
 	xname    string
 	main     bool
 	major    int
@@ -134,7 +135,28 @@ func (g *gen) load(name string) *node {
 		g.prefix = strings.ToUpper(g.prefix[:1]) + g.prefix[1:]
 	}
 
+	if g.prefixes == nil {
+		g.prefixes = map[string]string{}
+	}
+
+	g.prefixes[g.header] = g.prefix
+
 	return &root
+}
+
+func (g *gen) enumRef(e *node) string {
+	prefix, name := g.prefix, e.attr("ref")
+
+	if header, rest, ok := strings.Cut(name, ":"); ok {
+		known, found := g.prefixes[header]
+		if !found {
+			log.Fatalf("enum %q is in a file that was not imported", name)
+		}
+
+		prefix, name = known, rest
+	}
+
+	return prefix + name + camel(e.text())
 }
 
 func (g *gen) register(name string, t *typ) {
@@ -471,7 +493,7 @@ func (g *gen) items(n *node) []item {
 								bc.bit += " | "
 							}
 
-							bc.bit += g.prefix + e.attr("ref") + camel(e.text())
+							bc.bit += g.enumRef(e)
 						}
 					}
 
@@ -482,7 +504,7 @@ func (g *gen) items(n *node) []item {
 
 					for k := range s.Children {
 						if e := &s.Children[k]; e.tag() == "enumref" {
-							bc.vals = append(bc.vals, g.prefix+e.attr("ref")+camel(e.text()))
+							bc.vals = append(bc.vals, g.enumRef(e))
 						}
 					}
 

@@ -253,7 +253,7 @@ func newEvent(p []byte) proto.Event {
 		return proto.NewXkbSubEvent(p[1])
 	}
 
-	for _, f := range []func(uint8) proto.Event{proto.NewEvent, proto.NewShapeEvent, proto.NewXFixesEvent, proto.NewRandREvent, proto.NewSyncEvent, proto.NewDamageEvent} {
+	for _, f := range []func(uint8) proto.Event{proto.NewEvent, proto.NewShapeEvent, proto.NewXFixesEvent, proto.NewRandREvent, proto.NewSyncEvent, proto.NewDamageEvent, proto.NewScreenSaverEvent} {
 		if ev := f(code); ev != nil {
 			return ev
 		}
@@ -3937,7 +3937,7 @@ func TestKeyboardExtension(t *testing.T) {
 
 	var found proto.XkbGetKbdByNameReply
 
-	c.reply(&proto.XkbGetKbdByNameRequest{DeviceSpec: xiKeyboard, Need: 0xff, Load: true}, &found)
+	c.reply(&proto.XkbGetKbdByNameRequest{DeviceSpec: xiKeyboard, Need: 0xff, Load: true, KeycodesSpec: "evdev", SymbolsSpec: "pc+us"}, &found)
 	if found.Loaded || found.Found != 0 || found.Reported != 0 {
 		t.Fatalf("GetKbdByName %+v", found)
 	}
@@ -4768,6 +4768,247 @@ func TestDamage(t *testing.T) {
 	c.ok(&proto.DestroyWindowRequest{Window: w})
 	c.fail(&proto.DamageDestroyRequest{Damage: raw}, proto.DamageBadDamage)
 	c.ok(&proto.FreePixmapRequest{Pixmap: pm})
+}
+
+func TestDPMS(t *testing.T) {
+	s := New(Config{Width: 20, Height: 20})
+	c := dial(t, s, binary.BigEndian, nil)
+
+	var version proto.DPMSGetVersionReply
+
+	c.reply(&proto.DPMSGetVersionRequest{ClientMajorVersion: 1, ClientMinorVersion: 2}, &version)
+	if version.ServerMajorVersion != 1 || version.ServerMinorVersion != 2 {
+		t.Fatalf("version %+v", version)
+	}
+
+	var capable proto.DPMSCapableReply
+
+	c.reply(&proto.DPMSCapableRequest{}, &capable)
+	if !capable.Capable {
+		t.Fatal("not capable")
+	}
+
+	info := func(what string, level uint16, state bool) {
+		t.Helper()
+
+		var reply proto.DPMSInfoReply
+
+		c.reply(&proto.DPMSInfoRequest{}, &reply)
+		if reply.PowerLevel != level || reply.State != state {
+			t.Fatalf("%s: %+v", what, reply)
+		}
+	}
+
+	info("at the start", proto.DPMSDPMSModeOn, false)
+	c.fail(&proto.DPMSForceLevelRequest{PowerLevel: proto.DPMSDPMSModeOff}, proto.BadMatch)
+	c.fail(&proto.DPMSSetTimeoutsRequest{StandbyTimeout: 20, SuspendTimeout: 10, OffTimeout: 30}, proto.BadValue)
+	c.fail(&proto.DPMSSetTimeoutsRequest{StandbyTimeout: 10, SuspendTimeout: 20, OffTimeout: 15}, proto.BadValue)
+	c.ok(&proto.DPMSSetTimeoutsRequest{StandbyTimeout: 10, SuspendTimeout: 20})
+
+	var timeouts proto.DPMSGetTimeoutsReply
+
+	c.reply(&proto.DPMSGetTimeoutsRequest{}, &timeouts)
+	if timeouts != (proto.DPMSGetTimeoutsReply{StandbyTimeout: 10, SuspendTimeout: 20}) {
+		t.Fatalf("timeouts %+v", timeouts)
+	}
+
+	c.fail(&proto.DPMSSelectInputRequest{EventMask: 2}, proto.BadValue)
+	c.ok(&proto.DPMSSelectInputRequest{EventMask: proto.DPMSEventMaskInfoNotify})
+	c.ok(&proto.DPMSEnableRequest{})
+	c.extended(&proto.DPMSInfoNotifyEvent{PowerLevel: proto.DPMSDPMSModeOn, State: true})
+	c.ok(&proto.DPMSEnableRequest{})
+	c.fail(&proto.DPMSForceLevelRequest{PowerLevel: 4}, proto.BadValue)
+	c.ok(&proto.DPMSForceLevelRequest{PowerLevel: proto.DPMSDPMSModeOff})
+	c.extended(&proto.DPMSInfoNotifyEvent{PowerLevel: proto.DPMSDPMSModeOff, State: true})
+	info("forced off", proto.DPMSDPMSModeOff, true)
+
+	s.Motion(3, 3)
+	c.extended(&proto.DPMSInfoNotifyEvent{PowerLevel: proto.DPMSDPMSModeOn, State: true})
+
+	c.ok(&proto.DPMSSelectInputRequest{})
+	c.ok(&proto.DPMSDisableRequest{})
+	info("disabled", proto.DPMSDPMSModeOn, false)
+	c.quiet()
+}
+
+func TestScreenSaver(t *testing.T) {
+	s := New(Config{Width: 20, Height: 20})
+	c := dial(t, s, binary.BigEndian, nil)
+	d := dial(t, s, binary.LittleEndian, nil)
+	root := c.setup.Roots[0].Root
+
+	var version proto.ScreenSaverQueryVersionReply
+
+	c.reply(&proto.ScreenSaverQueryVersionRequest{ClientMajorVersion: 1, ClientMinorVersion: 1}, &version)
+	if version.ServerMajorVersion != 1 || version.ServerMinorVersion != 1 {
+		t.Fatalf("version %+v", version)
+	}
+
+	info := func(what string) proto.ScreenSaverQueryInfoReply {
+		t.Helper()
+
+		var reply proto.ScreenSaverQueryInfoReply
+
+		c.reply(&proto.ScreenSaverQueryInfoRequest{Drawable: proto.Drawable(root)}, &reply)
+		reply.MsSinceUserInput = 0
+
+		if reply.State != proto.ScreenSaverStateOff {
+			reply.MsUntilServer = 0
+		}
+
+		return reply
+	}
+
+	c.fail(&proto.ScreenSaverQueryInfoRequest{Drawable: 99}, proto.BadDrawable)
+	c.fail(&proto.ScreenSaverSelectInputRequest{Drawable: 99}, proto.BadDrawable)
+
+	if got := info("at the start"); got != (proto.ScreenSaverQueryInfoReply{State: proto.ScreenSaverStateDisabled, Kind: proto.ScreenSaverKindInternal}) {
+		t.Fatalf("at the start: %+v", got)
+	}
+
+	c.ok(&proto.ScreenSaverSelectInputRequest{Drawable: proto.Drawable(root), EventMask: proto.ScreenSaverEventNotifyMask})
+	c.ok(&proto.SetScreenSaverRequest{Timeout: 600, PreferBlanking: proto.BlankingPreferred})
+
+	got := info("with a timeout")
+	if got.MsUntilServer < 590000 || got.MsUntilServer > 600000 {
+		t.Fatalf("time until the saver: %d", got.MsUntilServer)
+	}
+
+	got.MsUntilServer = 0
+	if got != (proto.ScreenSaverQueryInfoReply{State: proto.ScreenSaverStateOff, EventMask: proto.ScreenSaverEventNotifyMask, Kind: proto.ScreenSaverKindBlanked}) {
+		t.Fatalf("with a timeout: %+v", got)
+	}
+
+	c.ok(&proto.ForceScreenSaverRequest{Mode: proto.ScreenSaverActive})
+	c.input(&proto.ScreenSaverNotifyEvent{State: proto.ScreenSaverStateOn, Root: root, Kind: proto.ScreenSaverKindBlanked, Forced: true})
+
+	if got := info("forced"); got.State != proto.ScreenSaverStateOn {
+		t.Fatalf("forced: %+v", got)
+	}
+
+	s.Motion(4, 4)
+	c.input(&proto.ScreenSaverNotifyEvent{State: proto.ScreenSaverStateOff, Root: root, Kind: proto.ScreenSaverKindBlanked})
+
+	c.ok(&proto.ForceScreenSaverRequest{Mode: proto.ScreenSaverActive})
+	c.input(&proto.ScreenSaverNotifyEvent{State: proto.ScreenSaverStateOn, Root: root, Kind: proto.ScreenSaverKindBlanked, Forced: true})
+	c.ok(&proto.ForceScreenSaverRequest{Mode: proto.ScreenSaverReset})
+	c.input(&proto.ScreenSaverNotifyEvent{State: proto.ScreenSaverStateOff, Root: root, Kind: proto.ScreenSaverKindBlanked, Forced: true})
+
+	c.ok(&proto.ScreenSaverSetAttributesRequest{Drawable: proto.Drawable(root), Width: 20, Height: 20, Class: proto.WindowClassInputOutput, ValueMask: proto.CWBackPixel, BackgroundPixel: 7})
+	d.fail(&proto.ScreenSaverSetAttributesRequest{Drawable: proto.Drawable(root), Width: 20, Height: 20}, proto.BadAccess)
+	c.fail(&proto.ScreenSaverSetAttributesRequest{Drawable: proto.Drawable(root), Class: 3}, proto.BadValue)
+
+	if got := info("with a saver window"); got.Kind != proto.ScreenSaverKindExternal {
+		t.Fatalf("with a saver window: %+v", got)
+	}
+
+	d.ok(&proto.ScreenSaverUnsetAttributesRequest{Drawable: proto.Drawable(root)})
+	d.fail(&proto.ScreenSaverSetAttributesRequest{Drawable: proto.Drawable(root)}, proto.BadAccess)
+	c.ok(&proto.ScreenSaverUnsetAttributesRequest{Drawable: proto.Drawable(root)})
+	d.ok(&proto.ScreenSaverSetAttributesRequest{Drawable: proto.Drawable(root)})
+
+	c.ok(&proto.SetScreenSaverRequest{Timeout: 1, PreferBlanking: proto.BlankingPreferred})
+	d.ok(&proto.ScreenSaverSuspendRequest{Suspend: 1})
+	d.ok(&proto.ScreenSaverSuspendRequest{Suspend: 1})
+	d.ok(&proto.ScreenSaverSuspendRequest{})
+	time.Sleep(1200 * time.Millisecond)
+
+	if got := info("suspended"); got.State != proto.ScreenSaverStateOff {
+		t.Fatalf("suspended: %+v", got)
+	}
+
+	c.quiet()
+	d.ok(&proto.ScreenSaverSuspendRequest{})
+	c.input(&proto.ScreenSaverNotifyEvent{State: proto.ScreenSaverStateOn, Root: root, Kind: proto.ScreenSaverKindExternal})
+
+	s.Motion(5, 5)
+	c.input(&proto.ScreenSaverNotifyEvent{State: proto.ScreenSaverStateOff, Root: root, Kind: proto.ScreenSaverKindExternal})
+	d.conn.Close()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for len(c.events) == 0 && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+		c.sync()
+	}
+
+	c.input(&proto.ScreenSaverNotifyEvent{State: proto.ScreenSaverStateOn, Root: root, Kind: proto.ScreenSaverKindBlanked})
+	c.ok(&proto.ScreenSaverSelectInputRequest{Drawable: proto.Drawable(root)})
+	s.Motion(6, 6)
+	c.quiet()
+}
+
+func TestResources(t *testing.T) {
+	s := New(Config{Width: 20, Height: 20})
+	c := dial(t, s, binary.LittleEndian, nil)
+	d := dial(t, s, binary.LittleEndian, nil)
+	root := c.setup.Roots[0].Root
+	base := c.setup.ResourceIdBase
+
+	var version proto.ResQueryVersionReply
+
+	c.reply(&proto.ResQueryVersionRequest{ClientMajor: 1, ClientMinor: 2}, &version)
+	if version.ServerMajor != 1 || version.ServerMinor != 2 {
+		t.Fatalf("version %+v", version)
+	}
+
+	var clients proto.ResQueryClientsReply
+
+	c.reply(&proto.ResQueryClientsRequest{}, &clients)
+	if want := []proto.ResClient{{ResourceBase: base, ResourceMask: c.setup.ResourceIdMask}, {ResourceBase: d.setup.ResourceIdBase, ResourceMask: c.setup.ResourceIdMask}}; !slices.Equal(clients.Clients, want) {
+		t.Fatalf("clients %+v", clients.Clients)
+	}
+
+	w := c.window(root, 0, 0, 5, 5, 0)
+	pm := proto.Pixmap(c.id())
+	c.ok(&proto.CreatePixmapRequest{Pid: pm, Drawable: proto.Drawable(root), Width: 10, Height: 5, Depth: 24})
+	c.gc(proto.Drawable(root), 0, proto.CreateGCRequest{})
+
+	var types proto.ResQueryClientResourcesReply
+
+	d.reply(&proto.ResQueryClientResourcesRequest{Xid: uint32(w)}, &types)
+	if want := []proto.ResType{{ResourceType: c.atom("PIXMAP"), Count: 1}, {ResourceType: c.atom("WINDOW"), Count: 1}, {ResourceType: c.atom("GC"), Count: 1}}; !slices.Equal(types.Types, want) {
+		t.Fatalf("types %+v", types.Types)
+	}
+
+	d.fail(&proto.ResQueryClientResourcesRequest{Xid: 200 << 21}, proto.BadValue)
+
+	var bytes proto.ResQueryClientPixmapBytesReply
+
+	d.reply(&proto.ResQueryClientPixmapBytesRequest{Xid: base}, &bytes)
+	if bytes.Bytes != 200 || bytes.BytesOverflow != 0 {
+		t.Fatalf("pixmap bytes %+v", bytes)
+	}
+
+	var ids proto.ResQueryClientIdsReply
+
+	d.reply(&proto.ResQueryClientIdsRequest{Specs: []proto.ResClientIdSpec{{Client: uint32(w), Mask: proto.ResClientIdMaskClientXID | proto.ResClientIdMaskLocalClientPID}}}, &ids)
+	if len(ids.Ids) != 1 || ids.Ids[0].Spec != (proto.ResClientIdSpec{Client: base, Mask: proto.ResClientIdMaskClientXID}) || len(ids.Ids[0].Value) != 0 {
+		t.Fatalf("ids %+v", ids.Ids)
+	}
+
+	d.reply(&proto.ResQueryClientIdsRequest{Specs: []proto.ResClientIdSpec{{Client: uint32(w), Mask: proto.ResClientIdMaskLocalClientPID}}}, &ids)
+	if len(ids.Ids) != 0 {
+		t.Fatalf("a process id for a client we cannot know: %+v", ids.Ids)
+	}
+
+	d.reply(&proto.ResQueryClientIdsRequest{Specs: []proto.ResClientIdSpec{{}}}, &ids)
+	if len(ids.Ids) != 2 {
+		t.Fatalf("all clients: %+v", ids.Ids)
+	}
+
+	d.fail(&proto.ResQueryClientIdsRequest{Specs: []proto.ResClientIdSpec{{Mask: 4}}}, proto.BadValue)
+
+	var sizes proto.ResQueryResourceBytesReply
+
+	d.reply(&proto.ResQueryResourceBytesRequest{Client: base, Specs: []proto.ResResourceIdSpec{{Resource: uint32(pm)}}}, &sizes)
+	if want := (proto.ResResourceSizeSpec{Spec: proto.ResResourceIdSpec{Resource: uint32(pm), Type: uint32(c.atom("PIXMAP"))}, Bytes: 200, RefCount: 1, UseCount: 1}); len(sizes.Sizes) != 1 || sizes.Sizes[0].Size != want {
+		t.Fatalf("sizes %+v", sizes.Sizes)
+	}
+
+	d.reply(&proto.ResQueryResourceBytesRequest{Specs: []proto.ResResourceIdSpec{{Type: uint32(c.atom("WINDOW"))}}}, &sizes)
+	if len(sizes.Sizes) != 1 || sizes.Sizes[0].Size.Spec.Resource != uint32(w) {
+		t.Fatalf("windows %+v", sizes.Sizes)
+	}
 }
 
 func TestClipboard(t *testing.T) {

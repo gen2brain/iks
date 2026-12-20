@@ -97,6 +97,8 @@ type Server struct {
 	damages      []*damage
 	overlay      *window
 	overlayUsers []*client
+	dpms         dpmsState
+	screenSaver  saverState
 	work         int64
 	xiProps      [2][]*property
 	rr           randr
@@ -216,6 +218,10 @@ func (s *Server) Close() {
 
 	if s.sync.timer != nil {
 		s.sync.timer.Stop()
+	}
+
+	if s.screenSaver.timer != nil {
+		s.screenSaver.timer.Stop()
 	}
 
 	for _, c := range s.clients {
@@ -609,6 +615,8 @@ func (s *Server) remove(c *client) {
 	s.xkbReset(c)
 	s.rrForget(c)
 	s.syncForget(c)
+	s.dpmsForget(c)
+	s.saverForget(c)
 	s.unselect(s.root, c)
 
 	if c.closeDown != proto.CloseDownDestroyAll {
