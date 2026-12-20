@@ -1313,6 +1313,43 @@ func TestDrawing(t *testing.T) {
 		"........")
 
 	clear()
+	c.ok(&proto.ChangeGCRequest{Gc: g, ValueMask: proto.GCLineStyle | proto.GCBackground, LineStyle: proto.LineStyleOnOffDash, Background: 2})
+	c.ok(&proto.SetDashesRequest{Gc: g, Dashes: []uint8{2, 1}})
+	c.ok(&proto.PolyLineRequest{Drawable: pm, Gc: g, Points: []proto.Point{{X: 0, Y: 1}, {X: 7, Y: 1}, {X: 7, Y: 5}}})
+	same(t, "dashes carried around a corner", c.picture(pm, 0, 0, 8, 6, colors), ""+
+		"........\n"+
+		"##.##.##\n"+
+		"........\n"+
+		".......#\n"+
+		".......#\n"+
+		"........")
+
+	clear()
+	c.ok(&proto.ChangeGCRequest{Gc: g, ValueMask: proto.GCLineStyle, LineStyle: proto.LineStyleDoubleDash})
+	c.ok(&proto.SetDashesRequest{Gc: g, DashOffset: 1, Dashes: []uint8{2, 1}})
+	c.ok(&proto.PolySegmentRequest{Drawable: pm, Gc: g, Segments: []proto.Segment{{X1: 0, Y1: 1, X2: 7, Y2: 1}, {X1: 0, Y1: 3, X2: 7, Y2: 3}}})
+	same(t, "double dashes with an offset, restarted per segment", c.picture(pm, 0, 0, 8, 6, colors), ""+
+		"........\n"+
+		"#o##o##o\n"+
+		"........\n"+
+		"#o##o##o\n"+
+		"........\n"+
+		"........")
+
+	clear()
+	c.ok(&proto.ChangeGCRequest{Gc: g, ValueMask: proto.GCLineStyle | proto.GCLineWidth, LineStyle: proto.LineStyleOnOffDash, LineWidth: 2})
+	c.ok(&proto.SetDashesRequest{Gc: g, Dashes: []uint8{3, 2}})
+	c.ok(&proto.PolyLineRequest{Drawable: pm, Gc: g, Points: []proto.Point{{X: 0, Y: 2}, {X: 8, Y: 2}}})
+	same(t, "wide dashes", c.picture(pm, 0, 0, 8, 6, colors), ""+
+		"........\n"+
+		"###..###\n"+
+		"###..###\n"+
+		"........\n"+
+		"........\n"+
+		"........")
+
+	c.ok(&proto.ChangeGCRequest{Gc: g, ValueMask: proto.GCLineStyle, LineStyle: proto.LineStyleSolid})
+	clear()
 	c.ok(&proto.ChangeGCRequest{Gc: g, ValueMask: proto.GCLineWidth, LineWidth: 2})
 	c.ok(&proto.PolyLineRequest{Drawable: pm, Gc: g, Points: []proto.Point{{X: 1, Y: 2}, {X: 5, Y: 2}, {X: 5, Y: 5}}})
 	same(t, "wide lines with a miter join", c.picture(pm, 0, 0, 8, 6, colors), ""+

@@ -179,7 +179,7 @@ func (p *painter) region(r region) {
 	}
 }
 
-func (p *painter) thin(x0, y0, x1, y1 int, last bool) {
+func (p *painter) thin(x0, y0, x1, y1 int, last bool, ink func(int64) *painter) {
 	dx, dy := int64(x1-x0), int64(y1-y0)
 	sx, sy := 1, 1
 
@@ -227,16 +227,163 @@ func (p *painter) thin(x0, y0, x1, y1 int, last bool) {
 			minor += sy * int((2*dy*i+round)/(2*dx))
 		}
 
+		to := p
+		if ink != nil {
+			if to = ink(i); to == nil {
+				continue
+			}
+		}
+
 		if steep {
-			p.point(minor, major)
+			to.point(minor, major)
 		} else {
-			p.point(major, minor)
+			to.point(major, minor)
 		}
 	}
 }
 
+func (p *painter) dashed(g *gc, points []fpoint, closed bool) {
+	total := int64(0)
+	for _, d := range g.dashes {
+		total += int64(d)
+	}
+
+	solid := *g
+	solid.lineStyle = proto.LineStyleSolid
+
+	if total == 0 || len(points) < 2 {
+		p.stroke(&solid, points, closed)
+		return
+	}
+
+	if closed && points[0] != points[len(points)-1] {
+		points = append(slices.Clone(points), points[0])
+	}
+
+	var odd *painter
+
+	if g.lineStyle == proto.LineStyleDoubleDash {
+		other := *p
+		if other.style == proto.FillStyleSolid || other.style == proto.FillStyleStippled {
+			other.fg = p.bg
+		}
+
+		odd = &other
+	}
+
+	pick := func(index int) *painter {
+		if index%2 == 0 {
+			return p
+		}
+
+		return odd
+	}
+
+	at := func(pos int64) (int, int64) {
+		pos = (pos + int64(g.dashOffset)) % total
+
+		for i, d := range g.dashes {
+			if pos < int64(d) {
+				return i, int64(d) - pos
+			}
+
+			pos -= int64(d)
+		}
+
+		return 0, 0
+	}
+
+	if g.lineWidth <= 1 {
+		var pos int64
+
+		for i := range len(points) - 1 {
+			a, b := points[i], points[i+1]
+			x0, y0, x1, y1 := int(a.x), int(a.y), int(b.x), int(b.y)
+			start := pos
+			last := !closed && i == len(points)-2 && g.capStyle != proto.CapStyleNotLast
+
+			p.thin(x0, y0, x1, y1, last, func(k int64) *painter {
+				index, _ := at(start + k)
+				return pick(index)
+			})
+
+			pos += int64(max(max(x1-x0, x0-x1), max(y1-y0, y0-y1)))
+		}
+
+		return
+	}
+
+	if solid.capStyle == proto.CapStyleNotLast {
+		solid.capStyle = proto.CapStyleButt
+	}
+
+	gap := solid
+	gap.capStyle = proto.CapStyleButt
+
+	reach := float64(g.lineWidth)
+	limit := p.local()
+	index, whole := at(0)
+	left := float64(whole)
+	run := []fpoint{points[0]}
+
+	emit := func() {
+		to := pick(index)
+		if to == nil || len(run) < 2 {
+			return
+		}
+
+		x0, y0, x1, y1 := run[0].x, run[0].y, run[0].x, run[0].y
+		for _, pt := range run[1:] {
+			x0, y0, x1, y1 = min(x0, pt.x), min(y0, pt.y), max(x1, pt.x), max(y1, pt.y)
+		}
+
+		if x1+reach < float64(limit.x0) || x0-reach > float64(limit.x1) || y1+reach < float64(limit.y0) || y0-reach > float64(limit.y1) {
+			return
+		}
+
+		if index%2 == 0 {
+			to.stroke(&solid, run, false)
+		} else {
+			to.stroke(&gap, run, false)
+		}
+	}
+
+	for i := range len(points) - 1 {
+		a, b := points[i], points[i+1]
+
+		length := math.Hypot(b.x-a.x, b.y-a.y)
+		if length == 0 {
+			continue
+		}
+
+		dx, dy := (b.x-a.x)/length, (b.y-a.y)/length
+		done := 0.0
+
+		for length-done > left {
+			done += left
+			pt := fpoint{a.x + dx*done, a.y + dy*done}
+			run = append(run, pt)
+			emit()
+
+			run = []fpoint{pt}
+			index = (index + 1) % len(g.dashes)
+			left = float64(g.dashes[index])
+		}
+
+		left -= length - done
+		run = append(run, b)
+	}
+
+	emit()
+}
+
 func (p *painter) stroke(g *gc, points []fpoint, closed bool) {
 	if len(points) == 0 {
+		return
+	}
+
+	if g.lineStyle != proto.LineStyleSolid {
+		p.dashed(g, points, closed)
 		return
 	}
 
@@ -265,7 +412,7 @@ func (p *painter) stroke(g *gc, points []fpoint, closed bool) {
 		for i := range segments {
 			a, b := points[i], points[(i+1)%len(points)]
 			last := !closed && i == segments-1 && g.capStyle != proto.CapStyleNotLast
-			p.thin(int(a.x), int(a.y), int(b.x), int(b.y), last)
+			p.thin(int(a.x), int(a.y), int(b.x), int(b.y), last, nil)
 		}
 
 		return
@@ -733,6 +880,25 @@ func (p *painter) thinArc(g *gc, sh arcShape) {
 
 func (p *painter) arc(g *gc, a proto.Arc) {
 	sh := newArc(a)
+
+	if g.lineStyle != proto.LineStyleSolid {
+		points := sh.points(0)
+
+		if g.lineWidth <= 1 {
+			points = points[:0]
+
+			for _, pt := range sh.points(0) {
+				pt = fpoint{math.Round(pt.x), math.Round(pt.y)}
+				if n := len(points); n == 0 || points[n-1] != pt {
+					points = append(points, pt)
+				}
+			}
+		}
+
+		p.dashed(g, points, false)
+
+		return
+	}
 
 	if g.lineWidth <= 1 {
 		p.thinArc(g, sh)

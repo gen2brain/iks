@@ -1114,8 +1114,8 @@ func (m *wm) paint() {
 		p.fg = wmText
 
 		for i := range 2 {
-			p.thin(closing.x0+4+i, closing.y0+4, closing.x1-5+i, closing.y1-5, true)
-			p.thin(closing.x1-5+i, closing.y0+4, closing.x0+4+i, closing.y1-5, true)
+			p.thin(closing.x0+4+i, closing.y0+4, closing.x1-5+i, closing.y1-5, true, nil)
+			p.thin(closing.x1-5+i, closing.y0+4, closing.x0+4+i, closing.y1-5, true, nil)
 		}
 
 		box := rect{maximizing.x0 + 4, maximizing.y0 + 4, maximizing.x1 - 4, maximizing.y1 - 4}
