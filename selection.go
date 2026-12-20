@@ -167,10 +167,20 @@ func (c *client) GetInputFocus(q *proto.GetInputFocusRequest) (*proto.GetInputFo
 	return &proto.GetInputFocusReply{RevertTo: c.s.focus.revertTo, Focus: c.s.focus.window}, nil
 }
 
+func sendable(code uint8) proto.Event {
+	for _, create := range []func(uint8) proto.Event{proto.NewEvent, proto.NewShapeEvent, proto.NewXFixesEvent, proto.NewInputEvent} {
+		if ev := create(code); ev != nil {
+			return ev
+		}
+	}
+
+	return nil
+}
+
 func (c *client) SendEvent(q *proto.SendEventRequest) error {
 	s := c.s
 
-	ev := proto.NewEvent(q.Event[0] & 0x7f)
+	ev := sendable(q.Event[0] & 0x7f)
 	if ev == nil {
 		return bad(proto.BadValue, uint32(q.Event[0]))
 	}

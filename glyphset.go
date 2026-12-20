@@ -10,9 +10,15 @@ type glyphSet struct {
 	refs   int
 }
 
+const glyphCost = 16
+
 type renderGlyph struct {
 	canvas
 	info proto.RenderGlyphinfo
+}
+
+func (g *renderGlyph) cost() int64 {
+	return int64(len(g.pix)) + glyphCost
 }
 
 type placed struct {
@@ -34,7 +40,7 @@ func (s *Server) unrefGlyphs(gs *glyphSet) {
 	}
 
 	for _, g := range gs.glyphs {
-		s.pixels -= int64(len(g.pix))
+		s.pixels -= g.cost()
 	}
 
 	gs.glyphs = nil
@@ -103,7 +109,7 @@ func (c *client) RenderAddGlyphs(q *proto.RenderAddGlyphsRequest) error {
 	)
 
 	for _, info := range q.Glyphs {
-		total += int64(info.Width) * int64(info.Height)
+		total += int64(info.Width)*int64(info.Height) + glyphCost
 	}
 
 	if total > maxPixmapPixels || s.pixels+total > maxPixels {
@@ -150,11 +156,11 @@ func (c *client) RenderAddGlyphs(q *proto.RenderAddGlyphsRequest) error {
 
 	for i, g := range added {
 		if old := gs.glyphs[q.Glyphids[i]]; old != nil {
-			s.pixels -= int64(len(old.pix))
+			s.pixels -= old.cost()
 		}
 
 		gs.glyphs[q.Glyphids[i]] = g
-		s.pixels += int64(len(g.pix))
+		s.pixels += g.cost()
 	}
 
 	return nil
@@ -174,7 +180,7 @@ func (c *client) RenderFreeGlyphs(q *proto.RenderFreeGlyphsRequest) error {
 			return bad(proto.RenderBadGlyph, uint32(id))
 		}
 
-		s.pixels -= int64(len(g.pix))
+		s.pixels -= g.cost()
 		delete(gs.glyphs, uint32(id))
 	}
 

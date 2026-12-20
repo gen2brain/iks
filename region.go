@@ -46,6 +46,19 @@ func unionRects(rects []rect) region {
 	return unionRects(rects[:half]).union(unionRects(rects[half:]))
 }
 
+func unionRegions(parts []region) region {
+	switch len(parts) {
+	case 0:
+		return region{}
+	case 1:
+		return parts[0]
+	}
+
+	half := len(parts) / 2
+
+	return unionRegions(parts[:half]).union(unionRegions(parts[half:]))
+}
+
 func wireRects(list []proto.Rectangle, dx, dy int) region {
 	rects := make([]rect, len(list))
 	for i, rc := range list {

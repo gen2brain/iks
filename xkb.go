@@ -984,7 +984,7 @@ func (c *client) XkbGetIndicatorMap(q *proto.XkbGetIndicatorMapRequest) (*proto.
 		return nil, err
 	}
 
-	reply := &proto.XkbGetIndicatorMapReply{DeviceID: xiKeyboard, Which: q.Which, NIndicators: xkbIndicators}
+	reply := &proto.XkbGetIndicatorMapReply{DeviceID: xiKeyboard, Which: q.Which, RealIndicators: 1<<xkbIndicators - 1}
 
 	for i := range 32 {
 		if q.Which&(1<<i) == 0 {
@@ -998,6 +998,8 @@ func (c *client) XkbGetIndicatorMap(q *proto.XkbGetIndicatorMapRequest) (*proto.
 
 		reply.Maps = append(reply.Maps, m)
 	}
+
+	reply.NIndicators = uint8(len(reply.Maps))
 
 	return reply, nil
 }

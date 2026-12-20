@@ -4113,6 +4113,25 @@ func TestHardening(t *testing.T) {
 	c.fail(&proto.ConfigureWindowRequest{Window: bare, ValueMask: 1 << 9}, proto.BadValue)
 	c.fail(&proto.ChangeGCRequest{Gc: c.gc(proto.Drawable(root), 0, proto.CreateGCRequest{}), ValueMask: 1 << 25}, proto.BadValue)
 
+	c.ok(&proto.PolyRectangleRequest{Drawable: proto.Drawable(bare), Gc: c.gc(proto.Drawable(bare), proto.GCForeground, proto.CreateGCRequest{Foreground: 0x123456}), Rectangles: []proto.Rectangle{{X: 4, Y: 4}}})
+	c.ok(&proto.MapWindowRequest{Window: bare})
+	c.event(&proto.MapNotifyEvent{Event: bare, Window: bare})
+
+	shapeNote := proto.NewWriter(binary.LittleEndian)
+	(&proto.ShapeNotifyEvent{AffectedWindow: bare, ExtentsWidth: 7}).Encode(shapeNote, 0)
+
+	relayed := &proto.SendEventRequest{Destination: bare, EventMask: proto.EventMaskStructureNotify}
+	copy(relayed.Event[:], shapeNote.B)
+	c.ok(relayed)
+
+	c.sync()
+
+	if n := len(c.events); n == 0 || c.events[n-1][0] != proto.ShapeEvNotify|0x80 || binary.LittleEndian.Uint16(c.events[n-1][12:]) != 7 {
+		t.Fatalf("a sent ShapeNotify arrived as % x", c.events)
+	}
+
+	c.events = c.events[:len(c.events)-1]
+
 	hints := New(Config{Width: 100, Height: 100})
 	first, second := dial(t, hints, binary.LittleEndian, nil), dial(t, hints, binary.LittleEndian, nil)
 	area := first.window(root, 0, 0, 50, 50, proto.EventMaskPointerMotion|proto.EventMaskPointerMotionHint)

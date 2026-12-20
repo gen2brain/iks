@@ -275,7 +275,7 @@ func (p *painter) stroke(g *gc, points []fpoint, closed bool) {
 	half := width / 2
 	limit := p.local()
 
-	var shape region
+	var parts []region
 
 	type side struct {
 		a, b   fpoint
@@ -308,7 +308,7 @@ func (p *painter) stroke(g *gc, points []fpoint, closed bool) {
 
 		nx, ny := -sd.dy*half, sd.dx*half
 
-		shape = shape.union(polyRegion([]fpoint{{a.x + nx, a.y + ny}, {b.x + nx, b.y + ny}, {b.x - nx, b.y - ny}, {a.x - nx, a.y - ny}}, true, limit))
+		parts = append(parts, polyRegion([]fpoint{{a.x + nx, a.y + ny}, {b.x + nx, b.y + ny}, {b.x - nx, b.y - ny}, {a.x - nx, a.y - ny}}, true, limit))
 	}
 
 	join := func(s1, s2 side) {
@@ -319,7 +319,7 @@ func (p *painter) stroke(g *gc, points []fpoint, closed bool) {
 		v := s1.b
 
 		if g.joinStyle == proto.JoinStyleRound {
-			shape = shape.union(discRegion(v.x, v.y, width, limit))
+			parts = append(parts, discRegion(v.x, v.y, width, limit))
 			return
 		}
 
@@ -344,7 +344,7 @@ func (p *painter) stroke(g *gc, points []fpoint, closed bool) {
 			poly = []fpoint{v, {v.x + n1.x, v.y + n1.y}, tip, {v.x + n2.x, v.y + n2.y}}
 		}
 
-		shape = shape.union(polyRegion(poly, true, limit))
+		parts = append(parts, polyRegion(poly, true, limit))
 	}
 
 	for i := 1; i < segments; i++ {
@@ -356,11 +356,11 @@ func (p *painter) stroke(g *gc, points []fpoint, closed bool) {
 	}
 
 	if !closed && g.capStyle == proto.CapStyleRound {
-		shape = shape.union(discRegion(points[0].x, points[0].y, width, limit))
-		shape = shape.union(discRegion(points[len(points)-1].x, points[len(points)-1].y, width, limit))
+		parts = append(parts, discRegion(points[0].x, points[0].y, width, limit))
+		parts = append(parts, discRegion(points[len(points)-1].x, points[len(points)-1].y, width, limit))
 	}
 
-	p.region(shape)
+	p.region(unionRegions(parts))
 }
 
 func path(points []proto.Point, mode uint8) ([]fpoint, error) {
@@ -440,6 +440,11 @@ func (c *client) PolyRectangle(q *proto.PolyRectangleRequest) error {
 	}
 
 	for _, rc := range q.Rectangles {
+		if rc.Width == 0 && rc.Height == 0 && g.lineWidth <= 1 {
+			p.point(int(rc.X), int(rc.Y))
+			continue
+		}
+
 		x0, y0 := float64(rc.X), float64(rc.Y)
 		x1, y1 := x0+float64(rc.Width), y0+float64(rc.Height)
 		p.stroke(g, []fpoint{{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}}, true)

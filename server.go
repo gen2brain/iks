@@ -323,10 +323,7 @@ func (s *Server) try(what string, f func()) (err error) {
 		s.announce()
 
 		if v := recover(); v != nil {
-			for _, l := range s.locals {
-				l.busy = false
-			}
-
+			s.rescue()
 			err = fmt.Errorf("iks: panic in %s: %v\n%s", what, v, debug.Stack())
 		}
 	}()
@@ -334,6 +331,22 @@ func (s *Server) try(what string, f func()) (err error) {
 	f()
 
 	return nil
+}
+
+func (s *Server) rescue() {
+	defer func() { recover() }()
+
+	for _, l := range s.locals {
+		l.busy = false
+	}
+
+	if g := s.in.pointerGrab; g != nil && g.c.local != nil {
+		s.ungrabPointer()
+	}
+
+	if g := s.in.keyGrab; g != nil && g.c.local != nil {
+		s.ungrabKeyboard()
+	}
 }
 
 func (s *Server) faulted(err error) {

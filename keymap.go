@@ -155,7 +155,7 @@ func (s *Server) spareKey(sym proto.Keysym) (uint8, bool) {
 	row := kb.row(code)
 	clear(row)
 	row[0], row[1] = sym, sym
-	kb.spare = append(kb.spare, uint8(code))
+	kb.spare = append(slices.DeleteFunc(kb.spare, func(c uint8) bool { return int(c) == code }), uint8(code))
 	s.mappingNotify(proto.MappingKeyboard, proto.Keycode(code), 1)
 
 	return uint8(code), true
@@ -210,6 +210,10 @@ func (s *Server) keySym(sym uint32, down bool) {
 	}
 
 	if found && shift && len(shifts) == 0 && len(kb.modifiers[0]) == 0 {
+		found = false
+	}
+
+	if found && !shift && state&proto.ModMaskShift != 0 && len(shifts) == 0 {
 		found = false
 	}
 
@@ -308,6 +312,10 @@ func (c *client) ChangeKeyboardMapping(q *proto.ChangeKeyboardMappingRequest) er
 
 		kb.width, kb.syms = per, syms
 	}
+
+	kb.spare = slices.DeleteFunc(kb.spare, func(c uint8) bool {
+		return int(c) >= int(q.FirstKeycode) && int(c) < int(q.FirstKeycode)+int(q.KeycodeCount)
+	})
 
 	for i := range int(q.KeycodeCount) {
 		row := kb.syms[(int(q.FirstKeycode-minKeycode)+i)*kb.width:][:kb.width]

@@ -110,10 +110,8 @@ func xiButtons(state uint16) []uint32 {
 }
 
 func (s *Server) xiMods(state uint16) proto.InputModifierInfo {
-	held := uint32(s.keys.locked | s.keys.latched)
-
 	return proto.InputModifierInfo{
-		Base: uint32(state&0xff) &^ held, Latched: uint32(s.keys.latched), Locked: uint32(s.keys.locked), Effective: uint32(state & 0xff),
+		Base: uint32(s.baseModifiers()), Latched: uint32(s.keys.latched), Locked: uint32(s.keys.locked), Effective: uint32(state & 0xff),
 	}
 }
 
@@ -716,6 +714,10 @@ func (c *client) InputXIPassiveGrabDevice(q *proto.InputXIPassiveGrabDeviceReque
 	case q.GrabType == proto.InputGrabTypeButton && !pointer, q.GrabType == proto.InputGrabTypeKeycode && pointer:
 		return nil, bad(proto.InputBadDevice, uint32(q.Deviceid))
 	case q.GrabType > proto.InputGrabTypeKeycode:
+		for _, m := range q.Modifiers {
+			reply.Modifiers = append(reply.Modifiers, proto.InputGrabModifierInfo{Modifiers: m, Status: proto.GrabStatusAlreadyGrabbed})
+		}
+
 		return reply, nil
 	}
 

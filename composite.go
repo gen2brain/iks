@@ -523,7 +523,7 @@ func (s *Server) composite(op uint8, src, mask, dst *picture, sx, sy, mx, my, dx
 
 	sx, sy, mx, my = sx-ox-dx, sy-oy-dy, mx-ox-dx, my-oy-dy
 	cols := b.x1 - b.x0
-	component := mask != nil && mask.component && mask.cv != nil && mask.depth >= 24
+	component := mask != nil && mask.component && (mask.cv == nil || mask.depth >= 24)
 
 	var stored, storedMask []uint32
 
