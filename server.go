@@ -206,12 +206,12 @@ func (s *Server) Close() {
 
 	for _, c := range s.clients {
 		if c != nil && !c.gone && c.conn != nil {
-			c.conn.Close()
+			c.hangup()
 		}
 	}
 
 	for conn := range s.arriving {
-		conn.Close()
+		go conn.Close()
 	}
 
 	if !s.ended {

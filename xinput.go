@@ -131,6 +131,10 @@ func (s *Server) xiEvent(in input, w *window) proto.Event {
 		Mods: s.xiMods(in.state), Group: s.xiGroup(), ButtonMask: xiButtons(in.state), ValuatorMask: []uint32{0},
 	}
 
+	if in.repeat {
+		ev.Flags = proto.InputKeyEventFlagsKeyRepeat
+	}
+
 	if device == xiPointer {
 		ev.ValuatorMask[0] = 3
 		ev.Axisvalues = []proto.InputFp3232{{Integral: int32(in.x)}, {Integral: int32(in.y)}}
@@ -157,9 +161,11 @@ func (s *Server) xiEvent(in input, w *window) proto.Event {
 }
 
 func (s *Server) grabEvent(g *grab, in input) {
-	if g.xi {
+	switch {
+	case in.spares(g.c, g.xi):
+	case g.xi:
 		g.c.send(s.xiEvent(in, g.window))
-	} else {
+	default:
 		g.c.send(s.deviceEvent(in.kind, in, g.window))
 	}
 }

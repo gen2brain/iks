@@ -1882,6 +1882,7 @@ type XkbLatchLockStateRequest struct {
 	LockGroup        bool
 	GroupLock        uint8
 	AffectModLatches uint8
+	ModLatches       uint8
 	LatchGroup       bool
 	GroupLatch       uint16
 }
@@ -1897,7 +1898,7 @@ func (v *XkbLatchLockStateRequest) Decode(r *Reader, _ uint8) {
 	v.LockGroup = r.U8() != 0
 	v.GroupLock = r.U8()
 	v.AffectModLatches = r.U8()
-	r.Skip(1)
+	v.ModLatches = r.U8()
 	r.Skip(1)
 	v.LatchGroup = r.U8() != 0
 	v.GroupLatch = r.U16()
@@ -1911,7 +1912,7 @@ func (v *XkbLatchLockStateRequest) Encode(w *Writer) {
 	w.Bool(v.LockGroup)
 	w.U8(v.GroupLock)
 	w.U8(v.AffectModLatches)
-	w.Zero(1)
+	w.U8(v.ModLatches)
 	w.Zero(1)
 	w.Bool(v.LatchGroup)
 	w.U16(v.GroupLatch)

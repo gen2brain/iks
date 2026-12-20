@@ -257,7 +257,7 @@ func (c *client) SendEvent(q *proto.SendEventRequest) error {
 		}
 
 		if len(o.w.B) > maxPending {
-			o.conn.Close()
+			o.hangup()
 			return
 		}
 

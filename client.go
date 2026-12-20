@@ -82,6 +82,10 @@ func (c *client) flush() {
 	}
 }
 
+func (c *client) hangup() {
+	go c.conn.Close()
+}
+
 func (c *client) send(ev proto.Event) {
 	if c.gone {
 		return
@@ -93,7 +97,7 @@ func (c *client) send(ev proto.Event) {
 	}
 
 	if len(c.w.B) > maxPending {
-		c.conn.Close()
+		c.hangup()
 		return
 	}
 
@@ -329,7 +333,7 @@ func (c *client) KillClient(q *proto.KillClientRequest) error {
 	}
 
 	s.remove(o)
-	o.conn.Close()
+	o.hangup()
 
 	return nil
 }

@@ -557,7 +557,7 @@ func (c *client) XkbLatchLockState(q *proto.XkbLatchLockStateRequest) error {
 	old := c.s.xkbState()
 
 	kb.locked = kb.locked&^q.AffectModLocks | q.ModLocks&q.AffectModLocks
-	kb.latched &^= q.AffectModLatches
+	kb.latched = kb.latched&^q.AffectModLatches | q.ModLatches&q.AffectModLatches
 
 	if q.LockGroup {
 		kb.lockedGroup = q.GroupLock

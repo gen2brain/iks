@@ -3780,6 +3780,7 @@ func TestKeySym(t *testing.T) {
 	s.KeySym('a', true)
 	press(38, 0)
 	s.KeySym('a', true)
+	release(38, 0)
 	press(38, 0)
 	s.KeySym('a', false)
 	release(38, 0)
@@ -4076,9 +4077,40 @@ func TestHardening(t *testing.T) {
 	c.input(&proto.KeyReleaseEvent{Detail: 50, Root: root, Event: keys, State: proto.ModMaskShift, SameScreen: true})
 	s.KeySym('A', true)
 	c.input(&proto.KeyPressEvent{Detail: 50, Root: root, Event: keys, SameScreen: true})
+	c.input(&proto.KeyReleaseEvent{Detail: 38, Root: root, Event: keys, State: proto.ModMaskShift, SameScreen: true})
 	c.input(&proto.KeyPressEvent{Detail: 38, Root: root, Event: keys, State: proto.ModMaskShift, SameScreen: true})
 	c.input(&proto.KeyReleaseEvent{Detail: 50, Root: root, Event: keys, State: proto.ModMaskShift, SameScreen: true})
 	s.KeySym('A', false)
+	c.input(&proto.KeyReleaseEvent{Detail: 38, Root: root, Event: keys, SameScreen: true})
+
+	var use proto.XkbUseExtensionReply
+
+	var perClient proto.XkbPerClientFlagsReply
+
+	c.reply(&proto.XkbUseExtensionRequest{WantedMajor: 1}, &use)
+	c.reply(&proto.XkbPerClientFlagsRequest{
+		DeviceSpec: proto.XkbIDUseCoreKbd, Change: proto.XkbPerClientFlagDetectableAutoRepeat, Value: proto.XkbPerClientFlagDetectableAutoRepeat,
+	}, &perClient)
+
+	s.Key(38, true)
+	c.input(&proto.KeyPressEvent{Detail: 38, Root: root, Event: keys, SameScreen: true})
+	s.Key(38, true)
+	c.input(&proto.KeyPressEvent{Detail: 38, Root: root, Event: keys, SameScreen: true})
+	s.Key(38, false)
+	c.input(&proto.KeyReleaseEvent{Detail: 38, Root: root, Event: keys, SameScreen: true})
+
+	var latched proto.XkbGetStateReply
+
+	c.ok(&proto.XkbLatchLockStateRequest{DeviceSpec: proto.XkbIDUseCoreKbd, AffectModLatches: proto.ModMaskShift, ModLatches: proto.ModMaskShift})
+	c.reply(&proto.XkbGetStateRequest{DeviceSpec: proto.XkbIDUseCoreKbd}, &latched)
+
+	if latched.LatchedMods != proto.ModMaskShift || latched.Mods != proto.ModMaskShift {
+		t.Fatalf("latched %+v", latched)
+	}
+
+	s.Key(38, true)
+	c.input(&proto.KeyPressEvent{Detail: 38, Root: root, Event: keys, State: proto.ModMaskShift, SameScreen: true})
+	s.Key(38, false)
 	c.input(&proto.KeyReleaseEvent{Detail: 38, Root: root, Event: keys, SameScreen: true})
 
 	shapeOf := func(w proto.Window) *region {

@@ -31,6 +31,12 @@ type input struct {
 	state  uint16
 	held   int
 	dx, dy int
+	repeat bool
+	auto   bool
+}
+
+func (in input) spares(c *client, extended bool) bool {
+	return in.auto && (extended || c.xkbFlags&proto.XkbPerClientFlagDetectableAutoRepeat != 0)
 }
 
 type grab struct {
@@ -202,6 +208,10 @@ func (in input) filter() uint32 {
 }
 
 func (s *Server) report(c *client, mask uint32, in input, w *window) bool {
+	if in.spares(c, false) {
+		return false
+	}
+
 	hinted := in.kind == inputMotion && mask&proto.EventMaskPointerMotionHint != 0
 
 	if hinted {
@@ -227,7 +237,10 @@ func (s *Server) propagate(in input, from, stop *window, only *client) (*window,
 		if extended := w.xiClients(device, 1<<kind); len(extended) > 0 {
 			for _, c := range extended {
 				if only == nil || c == only {
-					c.send(s.xiEvent(in, w))
+					if !in.auto {
+						c.send(s.xiEvent(in, w))
+					}
+
 					to = c
 				}
 			}
@@ -307,7 +320,10 @@ func (s *Server) deliverKey(in input, only *client) bool {
 
 	for _, sel := range f.selects {
 		if sel.mask&filter != 0 && (only == nil || sel.c == only) {
-			sel.c.send(s.deviceEvent(in.kind, in, f))
+			if !in.spares(sel.c, false) {
+				sel.c.send(s.deviceEvent(in.kind, in, f))
+			}
+
 			sent = true
 		}
 	}
@@ -809,7 +825,7 @@ func (s *Server) refreeze(g *grab, in input) {
 }
 
 func (s *Server) dispatch(in input, below *window) {
-	if below == nil {
+	if below == nil && !in.auto {
 		s.xiRaw(in)
 	}
 
@@ -858,6 +874,11 @@ func (s *Server) dispatch(in input, below *window) {
 		}
 	case inputKey:
 		s.in.hint = nil
+
+		if in.auto {
+			s.deliver(in)
+			return
+		}
 
 		activated := false
 
@@ -939,6 +960,7 @@ func (s *Server) advance(in *input) bool {
 			s.keys.down[in.detail/8] &^= bit
 		}
 
+		in.repeat = repeat && in.down
 		s.xkbKeyState(in.detail, in.down, repeat)
 	}
 
@@ -984,6 +1006,12 @@ func (s *Server) enqueue(in input) {
 
 	if !s.advance(&in) {
 		return
+	}
+
+	if in.repeat {
+		release := in
+		release.down, release.repeat, release.auto = false, false, true
+		s.in.queue = append(s.in.queue, release)
 	}
 
 	if n := len(s.in.queue); in.kind == inputMotion && n > 0 && s.in.queue[n-1].kind == inputMotion {
