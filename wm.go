@@ -15,6 +15,9 @@ const (
 	wmCorner      = 16
 	wmCascade     = 26
 	wmDoubleClick = 400
+	wmSyncTimeout = 500
+	wmIconWidth   = 140
+	wmIconGap     = 4
 	wmActive      = 0x2f6fab
 	wmInactive    = 0x8a8a8a
 	wmText        = 0xffffff
@@ -46,6 +49,7 @@ const (
 	partTitle
 	partClose
 	partMaximize
+	partMinimize
 	partEdge
 )
 
@@ -57,7 +61,8 @@ var wmSupported = []string{
 	"_NET_SUPPORTED", "_NET_SUPPORTING_WM_CHECK", "_NET_CLIENT_LIST", "_NET_ACTIVE_WINDOW", "_NET_CLOSE_WINDOW",
 	"_NET_WM_NAME", "_NET_WM_STATE", "_NET_WM_STATE_FULLSCREEN", "_NET_WM_STATE_MAXIMIZED_VERT", "_NET_WM_STATE_MAXIMIZED_HORZ",
 	"_NET_WM_MOVERESIZE", "_NET_MOVERESIZE_WINDOW", "_NET_FRAME_EXTENTS", "_NET_REQUEST_FRAME_EXTENTS", "_NET_WM_WINDOW_TYPE", "_NET_NUMBER_OF_DESKTOPS",
-	"_NET_CURRENT_DESKTOP", "_NET_WORKAREA", "_NET_DESKTOP_GEOMETRY", "_NET_DESKTOP_VIEWPORT",
+	"_NET_CURRENT_DESKTOP", "_NET_WORKAREA", "_NET_DESKTOP_GEOMETRY", "_NET_DESKTOP_VIEWPORT", "_NET_WM_SYNC_REQUEST",
+	"_NET_WM_STATE_HIDDEN",
 }
 
 var wmBare = []string{
@@ -100,6 +105,16 @@ type frame struct {
 	passive    bool
 	stale      bool
 	cursor     proto.Cursor
+	syncs      bool
+	counter    proto.SyncCounter
+	alarm      proto.SyncAlarm
+	serial     int64
+	waiting    bool
+	since      uint64
+	held       *rect
+	iconic     bool
+	icon       *window
+	iconStale  bool
 }
 
 type drag struct {
@@ -123,6 +138,7 @@ type wm struct {
 	placed  int
 	drag    drag
 	cursors map[int]proto.Cursor
+	icons   []*frame
 	click   struct {
 		f    *frame
 		time proto.Timestamp
@@ -136,8 +152,12 @@ func (s *Server) startWM() {
 			m.handle(ev)
 		}
 	}, func(ev proto.Event) bool {
-		_, ok := ev.(*proto.ClientMessageEvent)
-		return ok
+		switch ev.(type) {
+		case *proto.ClientMessageEvent, *proto.UnmapNotifyEvent:
+			return true
+		}
+
+		return false
 	})
 	s.wm = m
 	m.start()
@@ -247,6 +267,10 @@ func (m *wm) stop() {
 
 	for _, w := range slices.Clone(s.root.children) {
 		if f := m.frames[w.id]; f != nil {
+			if f.iconic {
+				m.c.MapWindow(&proto.MapWindowRequest{Window: f.client.id})
+			}
+
 			m.unmanage(f, true)
 		}
 	}
@@ -300,7 +324,7 @@ func (m *wm) read(f *frame, name proto.Atom) {
 
 	switch name {
 	case proto.AtomWMNAME, m.atom("_NET_WM_NAME"):
-		f.title = f.title[:0]
+		f.title, f.iconStale = f.title[:0], true
 
 		if p := w.property(m.atom("_NET_WM_NAME")); p != nil && p.format == 8 {
 			for _, r := range string(p.data) {
@@ -364,6 +388,13 @@ func (m *wm) read(f *frame, name proto.Atom) {
 	case m.atom("WM_PROTOCOLS"):
 		f.takeFocus = m.has(w, "WM_PROTOCOLS", "WM_TAKE_FOCUS")
 		f.deletes = m.has(w, "WM_PROTOCOLS", "WM_DELETE_WINDOW")
+		f.syncs = m.has(w, "WM_PROTOCOLS", "_NET_WM_SYNC_REQUEST")
+	case m.atom("_NET_WM_SYNC_REQUEST_COUNTER"):
+		m.forget(f)
+
+		if v := longs(w.property(name)); len(v) > 0 {
+			f.counter = proto.SyncCounter(v[0])
+		}
 	case m.atom("_MOTIF_WM_HINTS"), m.atom("_NET_WM_WINDOW_TYPE"):
 		f.decorated = true
 		f.passive = false
@@ -454,6 +485,89 @@ func (m *wm) apply(f *frame, g rect) {
 	f.stale = true
 }
 
+func (m *wm) forget(f *frame) {
+	if f.alarm != 0 {
+		m.c.SyncDestroyAlarm(&proto.SyncDestroyAlarmRequest{Alarm: f.alarm})
+	}
+
+	f.counter, f.alarm, f.waiting, f.held = 0, 0, false, nil
+}
+
+func (m *wm) request(f *frame) bool {
+	ct, ok := m.s.res[uint32(f.counter)].(*syncCounter)
+	if !f.syncs || !ok {
+		return false
+	}
+
+	f.serial = max(f.serial, ct.value) + 1
+	value := syncInt64(f.serial)
+
+	if f.alarm == 0 {
+		id := proto.SyncAlarm(m.id())
+
+		err := m.c.SyncCreateAlarm(&proto.SyncCreateAlarmRequest{
+			Id: id, ValueMask: proto.SyncCACounter | proto.SyncCAValue | proto.SyncCATestType | proto.SyncCADelta | proto.SyncCAEvents,
+			Counter: f.counter, Value: value, TestType: proto.SyncTESTTYPEPositiveComparison, Events: 1,
+		})
+		if err != nil {
+			return false
+		}
+
+		f.alarm = id
+	} else if m.c.SyncChangeAlarm(&proto.SyncChangeAlarmRequest{Id: f.alarm, ValueMask: proto.SyncCAValue, Value: value}) != nil {
+		return false
+	}
+
+	ev := &proto.ClientMessageEvent{Format: 32, Window: f.client.id, Type: m.atom("WM_PROTOCOLS")}
+	binary.LittleEndian.PutUint32(ev.Data[0:], uint32(m.atom("_NET_WM_SYNC_REQUEST")))
+	binary.LittleEndian.PutUint32(ev.Data[4:], uint32(m.s.now()))
+	binary.LittleEndian.PutUint32(ev.Data[8:], value.Lo)
+	binary.LittleEndian.PutUint32(ev.Data[12:], uint32(value.Hi))
+	m.send(f.client.id, 0, ev)
+
+	f.waiting, f.since = true, m.s.ticks()
+
+	return true
+}
+
+func (m *wm) resize(f *frame, g rect) {
+	if g.x1 == int(f.client.width) && g.y1 == int(f.client.height) {
+		f.held = nil
+		m.apply(f, g)
+
+		return
+	}
+
+	if f.waiting && m.s.ticks()-f.since < wmSyncTimeout {
+		f.held = &g
+		return
+	}
+
+	f.held = nil
+	m.request(f)
+	m.apply(f, g)
+}
+
+func (m *wm) drawn(ev *proto.SyncAlarmNotifyEvent) {
+	for _, f := range m.frames {
+		if f.alarm != ev.Alarm {
+			continue
+		}
+
+		if int64Of(ev.CounterValue) < f.serial || ev.State == proto.SyncALARMSTATEDestroyed {
+			return
+		}
+
+		f.waiting = false
+
+		if f.held != nil {
+			m.resize(f, *f.held)
+		}
+
+		return
+	}
+}
+
 func (m *wm) send(to proto.Window, mask uint32, ev proto.Event) {
 	w := proto.NewWriter(binary.LittleEndian)
 	ev.Encode(w, 0)
@@ -481,6 +595,10 @@ func (m *wm) state(f *frame) {
 		atoms = append(atoms, uint32(m.atom("_NET_WM_STATE_MAXIMIZED_VERT")), uint32(m.atom("_NET_WM_STATE_MAXIMIZED_HORZ")))
 	}
 
+	if f.iconic {
+		atoms = append(atoms, uint32(m.atom("_NET_WM_STATE_HIDDEN")))
+	}
+
 	l, t, r, b := f.extents()
 	m.set(f.client.id, "_NET_WM_STATE", proto.AtomATOM, atoms...)
 	m.set(f.client.id, "_NET_FRAME_EXTENTS", proto.AtomCARDINAL, uint32(l), uint32(r), uint32(t), uint32(b))
@@ -501,6 +619,94 @@ func (m *wm) resized() {
 			m.apply(f, rect{0, 0, int(root.width) - l - r, int(root.height) - t - b})
 		}
 	}
+
+	m.arrange()
+}
+
+func (m *wm) arrange() {
+	root := m.s.root
+	row := max(1, (int(root.width)-wmIconGap)/(wmIconWidth+wmIconGap))
+
+	for i, f := range m.icons {
+		x := wmIconGap + i%row*(wmIconWidth+wmIconGap)
+		y := int(root.height) - (i/row+1)*(wmTitle+wmIconGap)
+
+		m.c.ConfigureWindow(&proto.ConfigureWindowRequest{Window: f.icon.id, ValueMask: proto.ConfigWindowX | proto.ConfigWindowY, X: int32(x), Y: int32(y)})
+	}
+}
+
+func (m *wm) next() {
+	m.focus = nil
+
+	for _, w := range slices.Backward(m.s.root.children) {
+		if o := m.frames[w.id]; o != nil && !o.passive && !o.iconic {
+			m.activate(o)
+			break
+		}
+	}
+
+	if m.focus == nil {
+		m.set(rootID, "_NET_ACTIVE_WINDOW", proto.AtomWINDOW, 0)
+		m.c.SetInputFocus(&proto.SetInputFocusRequest{RevertTo: proto.InputFocusPointerRoot, Focus: proto.InputFocusPointerRoot})
+	}
+}
+
+func (m *wm) unicon(f *frame) {
+	if f.icon != nil {
+		m.c.DestroyWindow(&proto.DestroyWindowRequest{Window: f.icon.id})
+		f.icon = nil
+	}
+
+	m.icons = slices.DeleteFunc(m.icons, func(o *frame) bool { return o == f })
+	m.arrange()
+}
+
+func (m *wm) iconify(f *frame) {
+	if f.iconic || f.passive {
+		return
+	}
+
+	id := m.id()
+
+	err := m.c.CreateWindow(&proto.CreateWindowRequest{
+		Wid: id, Parent: rootID, Width: wmIconWidth, Height: wmTitle, Class: proto.WindowClassInputOutput,
+		ValueMask: proto.CWOverrideRedirect | proto.CWEventMask, OverrideRedirect: 1, EventMask: proto.EventMaskButtonPress | proto.EventMaskExposure,
+	})
+	if err != nil {
+		return
+	}
+
+	if m.drag.f == f {
+		m.end()
+	}
+
+	f.iconic, f.icon, f.iconStale = true, m.s.res[uint32(id)].(*window), true
+	m.icons = append(m.icons, f)
+	m.arrange()
+
+	m.c.UnmapWindow(&proto.UnmapWindowRequest{Window: f.win.id})
+	m.c.UnmapWindow(&proto.UnmapWindowRequest{Window: f.client.id})
+	m.c.MapWindow(&proto.MapWindowRequest{Window: id})
+	m.set(f.client.id, "WM_STATE", m.atom("WM_STATE"), 3, 0)
+	m.state(f)
+
+	if m.focus == f {
+		m.next()
+	}
+}
+
+func (m *wm) deiconify(f *frame) {
+	if !f.iconic {
+		return
+	}
+
+	f.iconic = false
+	m.unicon(f)
+	m.c.MapWindow(&proto.MapWindowRequest{Window: f.client.id})
+	m.c.MapWindow(&proto.MapWindowRequest{Window: f.win.id})
+	m.set(f.client.id, "WM_STATE", m.atom("WM_STATE"), 1, 0)
+	m.state(f)
+	m.activate(f)
 }
 
 func (m *wm) fill(f *frame, fullscreen, maximized bool) {
@@ -589,6 +795,7 @@ func (m *wm) manage(w *window) {
 
 	for _, name := range []proto.Atom{
 		proto.AtomWMNAME, proto.AtomWMNORMALHINTS, proto.AtomWMHINTS, proto.AtomWMTRANSIENTFOR, m.atom("WM_PROTOCOLS"), m.atom("_MOTIF_WM_HINTS"),
+		m.atom("_NET_WM_SYNC_REQUEST_COUNTER"),
 	} {
 		m.read(f, name)
 	}
@@ -672,6 +879,8 @@ func (m *wm) unmanage(f *frame, keep bool) {
 		}
 	}
 
+	m.forget(f)
+	m.unicon(f)
 	m.c.DestroyWindow(&proto.DestroyWindowRequest{Window: f.win.id})
 
 	if m.click.f == f {
@@ -679,18 +888,7 @@ func (m *wm) unmanage(f *frame, keep bool) {
 	}
 
 	if m.focus == f {
-		m.focus = nil
-
-		for _, w := range slices.Backward(s.root.children) {
-			if o := m.frames[w.id]; o != nil && !o.passive {
-				m.activate(o)
-				break
-			}
-		}
-
-		if m.focus == nil {
-			m.set(rootID, "_NET_ACTIVE_WINDOW", proto.AtomWINDOW, 0)
-		}
+		m.next()
 	}
 
 	m.list()
@@ -711,6 +909,11 @@ func (m *wm) raise(f *frame) {
 }
 
 func (m *wm) activate(f *frame) {
+	if f.iconic {
+		m.deiconify(f)
+		return
+	}
+
 	m.raise(f)
 
 	changed := m.focus != f
@@ -741,12 +944,13 @@ func (m *wm) close(f *frame) {
 	m.c.KillClient(&proto.KillClientRequest{Resource: uint32(f.client.id)})
 }
 
-func (f *frame) buttons() (closing, maximizing rect) {
+func (f *frame) buttons() (closing, maximizing, minimizing rect) {
 	_, t, r, _ := f.extents()
 	y := (t - wmButton) / 2
 	x := int(f.win.width) - r - wmButton - 2
+	step := wmButton + 2
 
-	return rect{x, y, x + wmButton, y + wmButton}, rect{x - wmButton - 2, y, x - 2, y + wmButton}
+	return rect{x, y, x + wmButton, y + wmButton}, rect{x - step, y, x - step + wmButton, y + wmButton}, rect{x - 2*step, y, x - 2*step + wmButton, y + wmButton}
 }
 
 func (f *frame) part(x, y int) (int, int) {
@@ -757,13 +961,15 @@ func (f *frame) part(x, y int) (int, int) {
 		return partClient, 0
 	}
 
-	closing, maximizing := f.buttons()
+	closing, maximizing, minimizing := f.buttons()
 
 	switch {
 	case closing.contains(x, y):
 		return partClose, 0
 	case maximizing.contains(x, y):
 		return partMaximize, 0
+	case minimizing.contains(x, y):
+		return partMinimize, 0
 	}
 
 	edges := 0
@@ -809,10 +1015,22 @@ func (m *wm) end() {
 		m.c.UngrabPointer(&proto.UngrabPointerRequest{})
 	}
 
+	if f := m.drag.f; f != nil && f.held != nil && !f.win.dead {
+		f.waiting = false
+		m.resize(f, *f.held)
+	}
+
 	m.drag = drag{}
 }
 
 func (m *wm) press(ev *proto.ButtonPressEvent) {
+	for _, o := range m.icons {
+		if o.icon.id == ev.Event {
+			m.deiconify(o)
+			return
+		}
+	}
+
 	f := m.frames[ev.Event]
 	if f == nil {
 		m.c.AllowEvents(&proto.AllowEventsRequest{Mode: proto.AllowReplayPointer})
@@ -916,8 +1134,13 @@ func (m *wm) motion(x, y int) {
 	g.x0 = min(max(g.x0, wmCorner-g.x1-l-r), screenW-wmCorner)
 	g.y0 = min(max(g.y0, 0), screenH-max(t, wmCorner))
 
-	if g != f.geometry() {
+	switch {
+	case g == f.geometry():
+		f.held = nil
+	case d.edges&edgeMove != 0:
 		m.apply(f, g)
+	default:
+		m.resize(f, g)
 	}
 }
 
@@ -940,6 +1163,8 @@ func (m *wm) release(ev *proto.ButtonReleaseEvent) {
 			m.close(d.f)
 		case partMaximize:
 			m.fill(d.f, false, !d.f.maximized)
+		case partMinimize:
+			m.iconify(d.f)
 		}
 	}
 }
@@ -1050,6 +1275,10 @@ func (m *wm) clientMessage(ev *proto.ClientMessageEvent) {
 		if fullscreen != f.fullscreen || maximized != f.maximized {
 			m.fill(f, fullscreen, maximized)
 		}
+	case m.atom("WM_CHANGE_STATE"):
+		if v[0] == 3 {
+			m.iconify(f)
+		}
 	case m.atom("_NET_ACTIVE_WINDOW"):
 		m.activate(f)
 	case m.atom("_NET_CLOSE_WINDOW"):
@@ -1089,6 +1318,8 @@ func (m *wm) handle(ev proto.Event) {
 
 		switch {
 		case err != nil:
+		case m.clients[w.id] != nil && m.clients[w.id].iconic:
+			m.deiconify(m.clients[w.id])
 		case m.clients[w.id] != nil || w.parent != m.s.root || w.class != proto.WindowClassInputOutput:
 			m.c.MapWindow(&proto.MapWindowRequest{Window: w.id})
 		default:
@@ -1097,7 +1328,9 @@ func (m *wm) handle(ev proto.Event) {
 	case *proto.ConfigureRequestEvent:
 		m.configure(ev)
 	case *proto.UnmapNotifyEvent:
-		if f := m.clients[ev.Window]; f != nil && ev.Event == f.win.id && !f.client.mapped {
+		switch f := m.clients[ev.Window]; {
+		case f == nil:
+		case f.iconic && ev.Event == rootID, !f.iconic && ev.Event == f.win.id && !f.client.mapped:
 			m.unmanage(f, true)
 		}
 	case *proto.ReparentNotifyEvent:
@@ -1121,6 +1354,8 @@ func (m *wm) handle(ev proto.Event) {
 		if f := m.clients[ev.AffectedWindow]; f != nil && ev.ShapeKind == proto.ShapeSKBounding {
 			m.shape(f)
 		}
+	case *proto.SyncAlarmNotifyEvent:
+		m.drawn(ev)
 	case *proto.SelectionClearEvent:
 		if ev.Selection == m.atom("WM_S0") {
 			m.stop()
@@ -1128,6 +1363,12 @@ func (m *wm) handle(ev proto.Event) {
 	case *proto.ExposeEvent:
 		if f := m.frames[ev.Window]; f != nil {
 			f.stale = true
+		}
+
+		for _, f := range m.icons {
+			if f.icon.id == ev.Window {
+				f.iconStale = true
+			}
 		}
 	case *proto.ButtonPressEvent:
 		m.press(ev)
@@ -1153,6 +1394,27 @@ func (m *wm) handle(ev proto.Event) {
 
 func (m *wm) paint() {
 	s := m.s
+
+	for _, f := range m.icons {
+		if !f.iconStale {
+			continue
+		}
+
+		f.iconStale = false
+
+		if f.icon.vis.empty() {
+			continue
+		}
+
+		p := &painter{dst: &s.fb, clip: f.icon.vis, ox: f.icon.ox, oy: f.icon.oy, function: proto.GXCopy, planes: depthMask(s.fb.depth), fg: wmInactive, s: s}
+		p.base = p.clip
+		p.fill(rect{0, 0, wmIconWidth, wmTitle})
+		p.fg = wmText
+		p.clip = p.clip.intersect(rectRegion(rect{f.icon.ox + 4, f.icon.oy, f.icon.ox + wmIconWidth - 4, f.icon.oy + wmTitle}))
+
+		font := s.defaultFont()
+		p.text(font, 4, (wmTitle+int(font.face.ascent)-int(font.face.descent))/2, f.title)
+	}
 
 	for _, f := range m.frames {
 		if !f.stale {
@@ -1180,8 +1442,9 @@ func (m *wm) paint() {
 			continue
 		}
 
-		closing, maximizing := f.buttons()
+		closing, maximizing, minimizing := f.buttons()
 		p.fg = wmText
+		p.fill(rect{minimizing.x0 + 4, minimizing.y1 - 6, minimizing.x1 - 4, minimizing.y1 - 4})
 
 		for i := range 2 {
 			p.thin(closing.x0+4+i, closing.y0+4, closing.x1-5+i, closing.y1-5, true, nil)
@@ -1194,7 +1457,7 @@ func (m *wm) paint() {
 		p.fill(rect{box.x0, box.y0, box.x0 + 1, box.y1})
 		p.fill(rect{box.x1 - 1, box.y0, box.x1, box.y1})
 
-		p.clip = p.clip.intersect(rectRegion(rect{f.win.ox + l, f.win.oy, f.win.ox + maximizing.x0 - 4, f.win.oy + t}))
+		p.clip = p.clip.intersect(rectRegion(rect{f.win.ox + l, f.win.oy, f.win.ox + minimizing.x0 - 4, f.win.oy + t}))
 		p.bounded = false
 
 		font := s.defaultFont()

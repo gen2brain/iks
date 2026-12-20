@@ -2939,6 +2939,216 @@ func TestFixes(t *testing.T) {
 	}
 }
 
+func TestResizeSync(t *testing.T) {
+	s := New(Config{Width: 400, Height: 300, WindowManager: true})
+	c := dial(t, s, binary.LittleEndian, nil)
+	root := c.setup.Roots[0].Root
+
+	longs := func(values ...uint32) []byte {
+		data := make([]byte, 4*len(values))
+		for i, v := range values {
+			c.order.PutUint32(data[i*4:], v)
+		}
+
+		return data
+	}
+
+	width := func(w proto.Window) uint16 {
+		t.Helper()
+
+		var reply proto.GetGeometryReply
+
+		c.reply(&proto.GetGeometryRequest{Drawable: proto.Drawable(w)}, &reply)
+
+		return reply.Width
+	}
+
+	counter := proto.SyncCounter(c.id())
+	c.ok(&proto.SyncCreateCounterRequest{Id: counter, InitialValue: proto.SyncInt64{Lo: 7}})
+
+	w := c.window(root, 0, 0, 100, 50, 0)
+	c.ok(&proto.ChangePropertyRequest{Window: w, Property: c.atom("WM_PROTOCOLS"), Type: proto.AtomATOM, Format: 32, DataLen: 1,
+		Data: longs(uint32(c.atom("_NET_WM_SYNC_REQUEST")))})
+	c.ok(&proto.ChangePropertyRequest{Window: w, Property: c.atom("_NET_WM_SYNC_REQUEST_COUNTER"), Type: proto.AtomCARDINAL, Format: 32, DataLen: 1,
+		Data: longs(uint32(counter))})
+	c.ok(&proto.MapWindowRequest{Window: w})
+	c.sync()
+	c.events = nil
+
+	x, y := wmCascade+2*wmBorder+100-1, wmCascade+wmTitle+wmBorder+50-1
+
+	s.Motion(x, y)
+	s.Button(1, true)
+	s.Motion(x+10, y)
+	c.sync()
+
+	if len(c.events) != 1 || c.events[0][0] != proto.EvClientMessage|0x80 || proto.Atom(c.order.Uint32(c.events[0][8:])) != c.atom("WM_PROTOCOLS") ||
+		proto.Atom(c.order.Uint32(c.events[0][12:])) != c.atom("_NET_WM_SYNC_REQUEST") || c.order.Uint32(c.events[0][20:]) != 8 || c.order.Uint32(c.events[0][24:]) != 0 {
+		t.Fatalf("after the first resize step: % x", c.events)
+	}
+
+	c.events = nil
+
+	if got := width(w); got != 110 {
+		t.Fatalf("width %d after the first resize step", got)
+	}
+
+	s.Motion(x+20, y)
+	s.Motion(x+30, y)
+
+	if got := width(w); got != 110 {
+		t.Fatalf("width %d while the client has not drawn", got)
+	}
+
+	c.ok(&proto.SyncSetCounterRequest{Counter: counter, Value: proto.SyncInt64{Lo: 8}})
+
+	if got := width(w); got != 130 {
+		t.Fatalf("width %d after the client drew", got)
+	}
+
+	if len(c.events) != 1 || c.order.Uint32(c.events[0][20:]) != 9 {
+		t.Fatalf("after the second resize step: % x", c.events)
+	}
+
+	c.events = nil
+
+	s.Motion(x+40, y)
+	s.Button(1, false)
+
+	if got := width(w); got != 140 {
+		t.Fatalf("width %d after the button was released without an answer", got)
+	}
+
+	c.ok(&proto.DestroyWindowRequest{Window: w})
+	c.ok(&proto.SyncDestroyCounterRequest{Counter: counter})
+	c.sync()
+
+	s.mu.Lock()
+	alarms := 0
+
+	for _, r := range s.res {
+		if _, ok := r.(*syncAlarm); ok {
+			alarms++
+		}
+	}
+	s.mu.Unlock()
+
+	if alarms != 0 {
+		t.Fatalf("%d alarms left after the window went", alarms)
+	}
+}
+
+func TestIconify(t *testing.T) {
+	s := New(Config{Width: 400, Height: 300, WindowManager: true})
+	c := dial(t, s, binary.LittleEndian, nil)
+	root := c.setup.Roots[0].Root
+
+	state := func(w proto.Window) (uint32, uint8, bool) {
+		t.Helper()
+
+		var prop proto.GetPropertyReply
+
+		var attr proto.GetWindowAttributesReply
+
+		c.reply(&proto.GetPropertyRequest{Window: w, Property: c.atom("WM_STATE"), Type: proto.AtomAny, LongLength: 2}, &prop)
+		c.reply(&proto.GetWindowAttributesRequest{Window: w}, &attr)
+
+		value := uint32(0)
+		if len(prop.Value) >= 4 {
+			value = c.order.Uint32(prop.Value)
+		}
+
+		c.reply(&proto.GetPropertyRequest{Window: w, Property: c.atom("_NET_WM_STATE"), Type: proto.AtomAny, LongLength: 8}, &prop)
+
+		hidden := false
+		for i := 0; i+4 <= len(prop.Value); i += 4 {
+			hidden = hidden || proto.Atom(c.order.Uint32(prop.Value[i:])) == c.atom("_NET_WM_STATE_HIDDEN")
+		}
+
+		return value, attr.MapState, hidden
+	}
+
+	expect := func(what string, w proto.Window, value uint32, mapped uint8, hidden bool) {
+		t.Helper()
+
+		if v, m, h := state(w); v != value || m != mapped || h != hidden {
+			t.Fatalf("%s: WM_STATE %d, map state %d, hidden %v", what, v, m, h)
+		}
+	}
+
+	click := func(x, y int) {
+		s.Motion(x, y)
+		s.Button(1, true)
+		s.Button(1, false)
+	}
+
+	w := c.window(root, 0, 0, 100, 50, proto.EventMaskStructureNotify)
+	c.ok(&proto.MapWindowRequest{Window: w})
+	expect("managed", w, 1, proto.MapStateViewable, false)
+	c.events = nil
+
+	button := wmCascade + 100 + 2*wmBorder - wmBorder - wmButton - 2 - 2*(wmButton+2) + wmButton/2
+	icon := 300 - wmTitle - wmIconGap + wmTitle/2
+
+	click(button, wmCascade+wmTitle/2)
+	c.event(&proto.UnmapNotifyEvent{Event: w, Window: w})
+	expect("after the minimise button", w, 3, proto.MapStateUnmapped, true)
+
+	click(wmIconGap+10, icon)
+	expect("after a click on the icon", w, 1, proto.MapStateViewable, false)
+
+	change := &proto.ClientMessageEvent{Format: 32, Window: w, Type: c.atom("WM_CHANGE_STATE")}
+	c.order.PutUint32(change.Data[:], 3)
+
+	out := proto.NewWriter(c.order)
+	change.Encode(out, 0)
+
+	q := &proto.SendEventRequest{Destination: root, EventMask: proto.EventMaskSubstructureRedirect | proto.EventMaskSubstructureNotify}
+	copy(q.Event[:], out.B)
+	c.ok(q)
+	expect("after WM_CHANGE_STATE", w, 3, proto.MapStateUnmapped, true)
+
+	c.ok(&proto.MapWindowRequest{Window: w})
+	expect("after the client mapped its window", w, 1, proto.MapStateViewable, false)
+
+	other := c.window(root, 0, 0, 80, 40, 0)
+	c.ok(&proto.MapWindowRequest{Window: other})
+	c.ok(q)
+	expect("iconic again", w, 3, proto.MapStateUnmapped, true)
+
+	var focus proto.GetInputFocusReply
+
+	c.reply(&proto.GetInputFocusRequest{}, &focus)
+
+	if focus.Focus != other {
+		t.Fatalf("focus %#x after the focused window was iconified, want %#x", focus.Focus, other)
+	}
+
+	gone := proto.NewWriter(c.order)
+	(&proto.UnmapNotifyEvent{Event: root, Window: w}).Encode(gone, 0)
+	copy(q.Event[:], gone.B)
+	c.ok(q)
+
+	var tree proto.QueryTreeReply
+
+	var prop proto.GetPropertyReply
+
+	c.reply(&proto.QueryTreeRequest{Window: w}, &tree)
+	c.reply(&proto.GetPropertyRequest{Window: w, Property: c.atom("WM_STATE"), Type: proto.AtomAny, LongLength: 2}, &prop)
+
+	if tree.Parent != root || len(prop.Value) != 0 {
+		t.Fatalf("withdrawn from the iconic state: parent %#x, WM_STATE % x", tree.Parent, prop.Value)
+	}
+
+	s.mu.Lock()
+	icons := len(s.wm.icons)
+	s.mu.Unlock()
+
+	if icons != 0 {
+		t.Fatalf("%d icons left", icons)
+	}
+}
+
 func TestWindowManager(t *testing.T) {
 	s := New(Config{Width: 400, Height: 300, WindowManager: true})
 	c := dial(t, s, binary.BigEndian, nil)
