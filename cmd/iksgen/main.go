@@ -494,7 +494,7 @@ func (g *gen) items(n *node) []item {
 			}
 
 			items = append(items, it)
-		case "reply", "doc", "enumref", "required_start_align", "length":
+		case "reply", "doc", "enumref", "required_start_align", "length", "fd":
 		default:
 			log.Fatalf("unsupported element <%s>", c.tag())
 		}

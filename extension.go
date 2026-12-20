@@ -21,6 +21,7 @@ var extensions = []struct {
 	{proto.GenericEventName, proto.GenericEventMajorOpcode, proto.GenericEventFirstEvent, proto.GenericEventFirstError},
 	{proto.InputName, proto.InputMajorOpcode, proto.InputFirstEvent, proto.InputFirstError},
 	{proto.XkbName, proto.XkbMajorOpcode, proto.XkbFirstEvent, proto.XkbFirstError},
+	{proto.RandRName, proto.RandRMajorOpcode, proto.RandRFirstEvent, proto.RandRFirstError},
 }
 
 func requestName(opcode, minor uint8) string {
@@ -43,6 +44,8 @@ func requestName(opcode, minor uint8) string {
 		name = proto.InputRequestName(minor)
 	case proto.XkbMajorOpcode:
 		name = proto.XkbRequestName(minor)
+	case proto.RandRMajorOpcode:
+		name = proto.RandRRequestName(minor)
 	default:
 		name = proto.RequestName(opcode)
 	}
@@ -88,6 +91,8 @@ func (c *client) extension(opcode, minor uint8, r *proto.Reader) error {
 		return proto.DispatchInput(c, minor, r, c.w, uint16(c.seq))
 	case proto.XkbMajorOpcode:
 		return proto.DispatchXkb(c, minor, r, c.w, uint16(c.seq))
+	case proto.RandRMajorOpcode:
+		return proto.DispatchRandR(c, minor, r, c.w, uint16(c.seq))
 	}
 
 	return bad(proto.BadRequest, 0)

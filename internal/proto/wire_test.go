@@ -108,6 +108,23 @@ func counted(v reflect.Value) {
 func fix(rng *rand.Rand, v any) {
 	mend(reflect.ValueOf(v))
 
+	if e := reflect.ValueOf(v).Elem(); strings.HasPrefix(e.Type().Name(), "RandR") {
+		format, data := e.FieldByName("Format"), e.FieldByName("Data")
+
+		for _, name := range []string{"NumUnits", "NumItems"} {
+			if units := e.FieldByName(name); units.IsValid() && format.IsValid() && data.IsValid() {
+				format.SetUint(8)
+				units.SetUint(uint64(data.Len()))
+			}
+		}
+
+		for _, pair := range [][2]string{{"Sizes", "Rates"}, {"Red", "Green"}, {"Red", "Blue"}, {"AssociatedProviders", "AssociatedCapability"}} {
+			if first, second := e.FieldByName(pair[0]), e.FieldByName(pair[1]); first.IsValid() && second.IsValid() {
+				second.Set(reflect.MakeSlice(second.Type(), first.Len(), first.Len()))
+			}
+		}
+	}
+
 	if e := reflect.ValueOf(v).Elem(); strings.HasPrefix(e.Type().Name(), "Xkb") {
 		for _, name := range []string{"Present", "Which", "Reported"} {
 			if f := e.FieldByName(name); f.IsValid() {
@@ -195,6 +212,7 @@ var protocols = []protocol{
 	{"Generic Event Extension", true, NewGenericEventRequest, NewGenericEventReply, NewGenericEventEvent, GenericEventRequestName, 1, 1, 0, nil, 0, nil, 0},
 	{"XInputExtension", true, NewInputRequest, NewInputReply, NewInputEvent, InputRequestName, 61, 33, 17, NewInputGenericEvent, 32, nil, 0},
 	{"XKEYBOARD", true, NewXkbRequest, NewXkbReply, NewXkbEvent, XkbRequestName, 24, 14, 0, nil, 0, NewXkbSubEvent, 12},
+	{"RANDR", true, NewRandRRequest, NewRandRReply, NewRandREvent, RandRRequestName, 45, 26, 2, nil, 0, nil, 0},
 }
 
 func TestRequests(t *testing.T) {

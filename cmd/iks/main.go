@@ -90,6 +90,10 @@ func control(server *iks.Server, name string) {
 			} else {
 				server.Key(a, b != 0)
 			}
+		case "resize":
+			if _, err := fmt.Sscan(strings.Join(args[1:], " "), &a, &b); err == nil {
+				server.Resize(a, b)
+			}
 		case "sleep":
 			if _, err := fmt.Sscan(strings.Join(args[1:], " "), &a); err == nil {
 				time.Sleep(time.Duration(a) * time.Millisecond)
@@ -113,7 +117,7 @@ func main() {
 	display := flag.Int("display", -1, "display number: listen on /tmp/.X11-unix/X<n>")
 	size := flag.String("size", "1024x768", "screen size")
 	png := flag.String("shot", "", "PNG file written on SIGUSR1")
-	script := flag.String("control", "", "file or FIFO with input commands: motion X Y, button N 0|1, key CODE 0|1, sleep MS, shot FILE")
+	script := flag.String("control", "", "file or FIFO with input commands: motion X Y, button N 0|1, key CODE 0|1, resize W H, sleep MS, shot FILE")
 	verbose := flag.Bool("v", false, "log connections")
 	trace := flag.Bool("trace", false, "log every request")
 	manage := flag.Bool("wm", false, "run the built-in window manager")

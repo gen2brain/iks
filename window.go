@@ -598,6 +598,7 @@ func (s *Server) destroyTree(w *window) {
 	w.parent.children = slices.DeleteFunc(w.parent.children, func(o *window) bool { return o == w })
 	w.dead, w.mapped = true, false
 	w.selects, w.props = nil, nil
+	s.rr.selectors = slices.DeleteFunc(s.rr.selectors, func(sel rrSelect) bool { return sel.window == w.id })
 	s.dirty = true
 	delete(s.res, uint32(w.id))
 }

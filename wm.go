@@ -436,6 +436,23 @@ func (m *wm) state(f *frame) {
 	m.set(f.client.id, "_NET_FRAME_EXTENTS", proto.AtomCARDINAL, uint32(l), uint32(r), uint32(t), uint32(b))
 }
 
+func (m *wm) resized() {
+	if !m.active {
+		return
+	}
+
+	root := m.s.root
+	m.set(rootID, "_NET_DESKTOP_GEOMETRY", proto.AtomCARDINAL, uint32(root.width), uint32(root.height))
+	m.set(rootID, "_NET_WORKAREA", proto.AtomCARDINAL, 0, 0, uint32(root.width), uint32(root.height))
+
+	for _, w := range slices.Clone(root.children) {
+		if f := m.frames[w.id]; f != nil && (f.fullscreen || f.maximized) {
+			l, t, r, b := f.extents()
+			m.apply(f, rect{0, 0, int(root.width) - l - r, int(root.height) - t - b})
+		}
+	}
+}
+
 func (m *wm) fill(f *frame, fullscreen, maximized bool) {
 	if !f.fullscreen && !f.maximized {
 		f.restore = f.geometry()

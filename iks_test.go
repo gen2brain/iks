@@ -251,7 +251,7 @@ func newEvent(p []byte) proto.Event {
 		return proto.NewXkbSubEvent(p[1])
 	}
 
-	for _, f := range []func(uint8) proto.Event{proto.NewEvent, proto.NewShapeEvent, proto.NewXFixesEvent} {
+	for _, f := range []func(uint8) proto.Event{proto.NewEvent, proto.NewShapeEvent, proto.NewXFixesEvent, proto.NewRandREvent} {
 		if ev := f(code); ev != nil {
 			return ev
 		}
@@ -1437,7 +1437,7 @@ func (c *testClient) input(want proto.Event) {
 	got := newEvent(p)
 	got.Decode(proto.NewReader(c.order, p))
 
-	for _, name := range []string{"Time", "ServerTime", "Timestamp", "SelectionTimestamp"} {
+	for _, name := range []string{"Time", "ServerTime", "Timestamp", "SelectionTimestamp", "ConfigTimestamp"} {
 		if f := reflect.ValueOf(got).Elem().FieldByName(name); f.IsValid() {
 			f.SetUint(0)
 		}
@@ -3374,5 +3374,212 @@ func TestKeyboardExtension(t *testing.T) {
 
 	if pad := m.SymsRtrn[0]; pad.KtIndex[0] != xkbTypeKeypad || !slices.Equal(pad.Syms, []proto.Keysym{0xff95, 0xffb7}) {
 		t.Fatalf("keypad key %+v", pad)
+	}
+}
+
+func TestRandR(t *testing.T) {
+	s := New(Config{Width: 200, Height: 100, WindowManager: true})
+	c := dial(t, s, binary.BigEndian, nil)
+	root := c.setup.Roots[0].Root
+
+	var ext proto.QueryExtensionReply
+
+	c.reply(&proto.QueryExtensionRequest{Name: proto.RandRName}, &ext)
+	if !ext.Present || ext.MajorOpcode != proto.RandRMajorOpcode || ext.FirstEvent != proto.RandRFirstEvent || ext.FirstError != proto.RandRFirstError {
+		t.Fatalf("QueryExtension %+v", ext)
+	}
+
+	var version proto.RandRQueryVersionReply
+
+	c.reply(&proto.RandRQueryVersionRequest{MajorVersion: 1, MinorVersion: 6}, &version)
+	if version.MajorVersion != 1 || version.MinorVersion != 5 {
+		t.Fatalf("QueryVersion %+v", version)
+	}
+
+	c.reply(&proto.RandRQueryVersionRequest{MajorVersion: 1, MinorVersion: 2}, &version)
+	if version.MajorVersion != 1 || version.MinorVersion != 2 {
+		t.Fatalf("QueryVersion 1.2 %+v", version)
+	}
+
+	var res proto.RandRGetScreenResourcesCurrentReply
+
+	c.reply(&proto.RandRGetScreenResourcesCurrentRequest{Window: root}, &res)
+	if !slices.Equal(res.Crtcs, []proto.RandRCrtc{crtcID}) || !slices.Equal(res.Outputs, []proto.RandROutput{outputID}) || len(res.Modes) != 1 ||
+		res.Modes[0].Id != uint32(modeBase) || res.Modes[0].Width != 200 || res.Modes[0].Height != 100 || string(res.Names) != "200x100" ||
+		res.Modes[0].DotClock/(uint32(res.Modes[0].Htotal)*uint32(res.Modes[0].Vtotal)) != 60 {
+		t.Fatalf("GetScreenResourcesCurrent %+v", res)
+	}
+
+	var output proto.RandRGetOutputInfoReply
+
+	c.reply(&proto.RandRGetOutputInfoRequest{Output: outputID}, &output)
+	if output.Crtc != crtcID || output.Connection != proto.RandRConnectionConnected || string(output.Name) != outputName || output.NumPreferred != 1 ||
+		!slices.Equal(output.Modes, []proto.RandRMode{modeBase}) || output.MmWidth != uint32(c.setup.Roots[0].WidthInMillimeters) {
+		t.Fatalf("GetOutputInfo %+v", output)
+	}
+
+	c.fail(&proto.RandRGetOutputInfoRequest{Output: 5}, proto.RandRBadOutput)
+	c.fail(&proto.RandRGetCrtcInfoRequest{Crtc: 5}, proto.RandRBadCrtc)
+	c.fail(&proto.RandRGetProviderInfoRequest{Provider: 5}, proto.RandRBadProvider)
+	c.fail(&proto.RandRGetScreenResourcesRequest{Window: 5}, proto.BadWindow)
+
+	var crtc proto.RandRGetCrtcInfoReply
+
+	c.reply(&proto.RandRGetCrtcInfoRequest{Crtc: crtcID}, &crtc)
+	if crtc.Width != 200 || crtc.Height != 100 || crtc.Mode != modeBase || crtc.Rotation != 1 || !slices.Equal(crtc.Outputs, []proto.RandROutput{outputID}) {
+		t.Fatalf("GetCrtcInfo %+v", crtc)
+	}
+
+	var monitors proto.RandRGetMonitorsReply
+
+	c.reply(&proto.RandRGetMonitorsRequest{Window: root, GetActive: true}, &monitors)
+	if len(monitors.Monitors) != 1 || !monitors.Monitors[0].Primary || monitors.Monitors[0].Width != 200 || monitors.Monitors[0].Name != c.atom(outputName) ||
+		!slices.Equal(monitors.Monitors[0].Outputs, []proto.RandROutput{outputID}) {
+		t.Fatalf("GetMonitors %+v", monitors)
+	}
+
+	var primary proto.RandRGetOutputPrimaryReply
+
+	c.reply(&proto.RandRGetOutputPrimaryRequest{Window: root}, &primary)
+	if primary.Output != outputID {
+		t.Fatalf("GetOutputPrimary %+v", primary)
+	}
+
+	var size proto.RandRGetScreenSizeRangeReply
+
+	c.reply(&proto.RandRGetScreenSizeRangeRequest{Window: root}, &size)
+	if size != (proto.RandRGetScreenSizeRangeReply{MinWidth: 200, MinHeight: 100, MaxWidth: 200, MaxHeight: 100}) {
+		t.Fatalf("GetScreenSizeRange %+v", size)
+	}
+
+	c.ok(&proto.RandRSetScreenSizeRequest{Window: root, Width: 200, Height: 100, MmWidth: 50, MmHeight: 25})
+	c.fail(&proto.RandRSetScreenSizeRequest{Window: root, Width: 300, Height: 100, MmWidth: 50, MmHeight: 25}, proto.BadValue)
+
+	var set proto.RandRSetCrtcConfigReply
+
+	c.reply(&proto.RandRSetCrtcConfigRequest{Crtc: crtcID, ConfigTimestamp: res.ConfigTimestamp, Mode: modeBase, Rotation: 1, Outputs: []proto.RandROutput{outputID}}, &set)
+	if set.Status != proto.RandRSetConfigSuccess {
+		t.Fatalf("SetCrtcConfig %+v", set)
+	}
+
+	c.reply(&proto.RandRSetCrtcConfigRequest{Crtc: crtcID, ConfigTimestamp: res.ConfigTimestamp, X: 5, Mode: modeBase, Rotation: 1, Outputs: []proto.RandROutput{outputID}}, &set)
+	if set.Status != proto.RandRSetConfigFailed {
+		t.Fatalf("SetCrtcConfig with an offset %+v", set)
+	}
+
+	c.fail(&proto.RandRSetCrtcConfigRequest{Crtc: crtcID, Mode: modeBase + 7, Rotation: 1, Outputs: []proto.RandROutput{outputID}}, proto.RandRBadMode)
+	c.fail(&proto.RandRSetCrtcConfigRequest{Crtc: crtcID, Mode: modeBase, Rotation: 2, Outputs: []proto.RandROutput{outputID}}, proto.BadMatch)
+	c.fail(&proto.RandRSelectInputRequest{Window: root, Enable: 1 << 8}, proto.BadValue)
+
+	var info proto.RandRGetScreenInfoReply
+
+	c.reply(&proto.RandRGetScreenInfoRequest{Window: root}, &info)
+	if len(info.Sizes) != 1 || info.Sizes[0].Width != 200 || info.Rate != 60 || info.NInfo != 2 || !slices.Equal(info.Rates[0].Rates, []uint16{60}) {
+		t.Fatalf("GetScreenInfo %+v", info)
+	}
+
+	w := c.window(root, 0, 0, 80, 60, proto.EventMaskStructureNotify)
+	c.ok(&proto.ChangePropertyRequest{
+		Window: w, Property: c.atom("_NET_WM_STATE"), Type: proto.AtomATOM, Format: 32, DataLen: 1, Data: c.order.AppendUint32(nil, uint32(c.atom("_NET_WM_STATE_FULLSCREEN"))),
+	})
+	c.ok(&proto.MapWindowRequest{Window: w})
+	c.sync()
+	c.events = nil
+
+	watcher := dial(t, s, binary.LittleEndian, nil)
+	watcher.selectInput(root, proto.EventMaskStructureNotify)
+
+	gone := watcher.window(root, 0, 0, 5, 5, 0)
+	watcher.ok(&proto.RandRSelectInputRequest{Window: gone, Enable: proto.RandRNotifyMaskScreenChange})
+	watcher.ok(&proto.DestroyWindowRequest{Window: gone})
+
+	asked := watcher.window(root, 0, 0, 5, 5, 0)
+	watcher.ok(&proto.RandRSelectInputRequest{Window: root, Enable: proto.RandRNotifyMaskScreenChange})
+	watcher.ok(&proto.RandRSelectInputRequest{Window: root})
+	watcher.ok(&proto.RandRSelectInputRequest{
+		Window: asked, Enable: proto.RandRNotifyMaskScreenChange | proto.RandRNotifyMaskCrtcChange | proto.RandRNotifyMaskOutputChange | proto.RandRNotifyMaskResourceChange,
+	})
+	watcher.sync()
+
+	s.Resize(320, 240)
+
+	watcher.input(&proto.ConfigureNotifyEvent{Event: root, Window: root, Width: 320, Height: 240})
+	watcher.input(&proto.RandRScreenChangeNotifyEvent{
+		Rotation: 1, Root: root, RequestWindow: asked, SizeID: 1, Width: 320, Height: 240, Mwidth: s.mm(320), Mheight: s.mm(240),
+	})
+
+	union := func(body interface{ Write(*proto.Writer) }) (u proto.RandRNotifyData) {
+		wr := proto.NewWriter(watcher.order)
+		body.Write(wr)
+		copy(u[:], wr.B)
+
+		return u
+	}
+
+	notify := func(code uint8, body interface{ Write(*proto.Writer) }) {
+		t.Helper()
+		watcher.sync()
+
+		if len(watcher.events) == 0 {
+			t.Fatalf("no RANDR notify %d", code)
+		}
+
+		p := slices.Clone(watcher.events[0])
+		watcher.events = watcher.events[1:]
+		clear(p[4:8])
+
+		if code == proto.RandRNotifyOutputChange {
+			clear(p[8:12])
+		}
+
+		want := proto.NewWriter(watcher.order)
+		(&proto.RandRNotifyEvent{SubCode: code, U: union(body)}).Encode(want, 0)
+		clear(p[2:4])
+
+		if !bytes.Equal(p, want.B) {
+			t.Fatalf("RANDR notify %d\n got % x\nwant % x", code, p, want.B)
+		}
+	}
+
+	notify(proto.RandRNotifyCrtcChange, &proto.RandRCrtcChange{Window: asked, Crtc: crtcID, Mode: modeBase + 1, Rotation: 1, Width: 320, Height: 240})
+	notify(proto.RandRNotifyOutputChange, &proto.RandROutputChange{Window: asked, Output: outputID, Crtc: crtcID, Mode: modeBase + 1, Rotation: 1})
+	notify(proto.RandRNotifyResourceChange, &proto.RandRResourceChange{Window: asked})
+
+	var geometry proto.GetGeometryReply
+
+	c.reply(&proto.GetGeometryRequest{Drawable: proto.Drawable(root)}, &geometry)
+	if geometry.Width != 320 || geometry.Height != 240 {
+		t.Fatalf("root after Resize %+v", geometry)
+	}
+
+	c.reply(&proto.GetGeometryRequest{Drawable: proto.Drawable(w)}, &geometry)
+	if geometry.Width != 320 || geometry.Height != 240 {
+		t.Fatalf("fullscreen window after Resize %+v", geometry)
+	}
+
+	c.reply(&proto.RandRGetScreenResourcesCurrentRequest{Window: root}, &res)
+	c.reply(&proto.RandRGetCrtcInfoRequest{Crtc: crtcID}, &crtc)
+	c.reply(&proto.RandRGetOutputInfoRequest{Output: outputID}, &output)
+
+	if len(res.Modes) != 2 || string(res.Names) != "200x100320x240" || crtc.Mode != modeBase+1 || crtc.Width != 320 ||
+		!slices.Equal(output.Modes, []proto.RandRMode{modeBase + 1, modeBase}) {
+		t.Fatalf("after Resize: %+v\n%+v\n%+v", res, crtc, output)
+	}
+
+	if px := c.pixels(proto.Drawable(root), 310, 230, 1, 1); len(px) != 1 {
+		t.Fatalf("GetImage in the new area %v", px)
+	}
+
+	s.Resize(200, 100)
+	c.reply(&proto.RandRGetScreenResourcesCurrentRequest{Window: root}, &res)
+	c.reply(&proto.RandRGetCrtcInfoRequest{Crtc: crtcID}, &crtc)
+
+	if len(res.Modes) != 2 || crtc.Mode != modeBase || s.fb.width != 200 {
+		t.Fatalf("after shrinking back: %+v\n%+v", res, crtc)
+	}
+
+	s.Motion(500, 500)
+	if x, y := s.Pointer(); x != 199 || y != 99 {
+		t.Fatalf("pointer at %d,%d", x, y)
 	}
 }

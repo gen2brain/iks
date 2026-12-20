@@ -65,6 +65,7 @@ type Server struct {
 	serials     uint32
 	wm          *wm
 	xiProps     [2][]*property
+	rr          randr
 	focus       focus
 	saver       proto.GetScreenSaverReply
 	pointer     struct{ x, y int16 }
@@ -130,6 +131,8 @@ func New(cfg Config) *Server {
 	s.root.visibility = visibilityNone
 	s.in.window = s.root
 	s.fb = newCanvas(cfg.Width, cfg.Height, 24)
+	s.rr.use(cfg.Width, cfg.Height)
+	s.rr.primary = outputID
 	s.dirty = true
 	s.res[uint32(rootID)] = s.root
 	s.res[uint32(colormapID)] = &colormap{id: colormapID}
@@ -312,11 +315,11 @@ func (s *Server) admit(conn net.Conn, order proto.Order) (*client, error) {
 	return c, nil
 }
 
-func (s *Server) setup(c *client) *proto.Setup {
-	mm := func(pixels int) uint16 {
-		return uint16((pixels*254 + s.cfg.DPI*5) / (s.cfg.DPI * 10))
-	}
+func (s *Server) mm(pixels int) uint16 {
+	return uint16((pixels*254 + s.cfg.DPI*5) / (s.cfg.DPI * 10))
+}
 
+func (s *Server) setup(c *client) *proto.Setup {
 	return &proto.Setup{
 		Status:                   1,
 		ProtocolMajorVersion:     11,
@@ -347,8 +350,8 @@ func (s *Server) setup(c *client) *proto.Setup {
 			CurrentInputMasks:   s.root.allMasks(),
 			WidthInPixels:       s.root.width,
 			HeightInPixels:      s.root.height,
-			WidthInMillimeters:  mm(int(s.root.width)),
-			HeightInMillimeters: mm(int(s.root.height)),
+			WidthInMillimeters:  s.mm(int(s.root.width)),
+			HeightInMillimeters: s.mm(int(s.root.height)),
 			MinInstalledMaps:    1,
 			MaxInstalledMaps:    1,
 			RootVisual:          visualID,
@@ -397,6 +400,7 @@ func (s *Server) remove(c *client) {
 
 	s.releaseGrabs(c)
 	s.xkbReset(c)
+	s.rrForget(c)
 	s.unselect(s.root, c)
 
 	if c.closeDown != proto.CloseDownDestroyAll {
