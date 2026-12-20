@@ -109,8 +109,18 @@ func xiButtons(state uint16) []uint32 {
 	return []uint32{uint32(state&buttonBits) >> 7}
 }
 
-func xiMods(state uint16) proto.InputModifierInfo {
-	return proto.InputModifierInfo{Base: uint32(state & 0xff), Effective: uint32(state & 0xff)}
+func (s *Server) xiMods(state uint16) proto.InputModifierInfo {
+	held := uint32(s.keys.locked | s.keys.latched)
+
+	return proto.InputModifierInfo{
+		Base: uint32(state&0xff) &^ held, Latched: uint32(s.keys.latched), Locked: uint32(s.keys.locked), Effective: uint32(state & 0xff),
+	}
+}
+
+func (s *Server) xiGroup() proto.InputGroupInfo {
+	kb := &s.keys
+
+	return proto.InputGroupInfo{Latched: kb.latchedGroup, Locked: kb.lockedGroup, Effective: kb.effectiveGroup()}
 }
 
 func (s *Server) xiEvent(in input, w *window) proto.Event {
@@ -120,7 +130,7 @@ func (s *Server) xiEvent(in input, w *window) proto.Event {
 	ev := proto.InputButtonPressEvent{
 		Deviceid: proto.InputDeviceId(device), Time: in.time, Detail: uint32(in.detail), Root: rootID, Event: w.id, Child: childToward(w, s.in.window),
 		RootX: fp(in.x), RootY: fp(in.y), EventX: fp(in.x - ox), EventY: fp(in.y - oy), Sourceid: proto.InputDeviceId(device),
-		Mods: xiMods(in.state), ButtonMask: xiButtons(in.state), ValuatorMask: []uint32{0},
+		Mods: s.xiMods(in.state), Group: s.xiGroup(), ButtonMask: xiButtons(in.state), ValuatorMask: []uint32{0},
 	}
 
 	if device == xiPointer {
@@ -208,7 +218,7 @@ func (s *Server) xiNotify(kind uint16, w *window, detail, mode uint8, child prot
 	ev := proto.InputEnterEvent{
 		Deviceid: device, Time: s.now(), Sourceid: device, Mode: mode, Detail: detail, Root: rootID, Event: w.id, Child: child,
 		RootX: fp(x), RootY: fp(y), EventX: fp(x - ox), EventY: fp(y - oy), SameScreen: true, Focus: s.focused(w),
-		Mods: xiMods(s.state()), Buttons: xiButtons(s.state()),
+		Mods: s.xiMods(s.state()), Group: s.xiGroup(), Buttons: xiButtons(s.state()),
 	}
 
 	for _, c := range to {
@@ -497,7 +507,7 @@ func (c *client) InputXIQueryPointer(q *proto.InputXIQueryPointerRequest) (*prot
 
 	reply := &proto.InputXIQueryPointerReply{
 		Root: rootID, RootX: fp(int(s.pointer.x)), RootY: fp(int(s.pointer.y)), WinX: fp(x), WinY: fp(y), SameScreen: true,
-		Mods: xiMods(s.state()), Buttons: xiButtons(s.state()),
+		Mods: s.xiMods(s.state()), Group: s.xiGroup(), Buttons: xiButtons(s.state()),
 	}
 
 	if child := w.childAt(x, y); child != nil {

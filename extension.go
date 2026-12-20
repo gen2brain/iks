@@ -20,6 +20,7 @@ var extensions = []struct {
 	{proto.XFixesName, proto.XFixesMajorOpcode, proto.XFixesFirstEvent, proto.XFixesFirstError},
 	{proto.GenericEventName, proto.GenericEventMajorOpcode, proto.GenericEventFirstEvent, proto.GenericEventFirstError},
 	{proto.InputName, proto.InputMajorOpcode, proto.InputFirstEvent, proto.InputFirstError},
+	{proto.XkbName, proto.XkbMajorOpcode, proto.XkbFirstEvent, proto.XkbFirstError},
 }
 
 func requestName(opcode, minor uint8) string {
@@ -40,6 +41,8 @@ func requestName(opcode, minor uint8) string {
 		name = proto.GenericEventRequestName(minor)
 	case proto.InputMajorOpcode:
 		name = proto.InputRequestName(minor)
+	case proto.XkbMajorOpcode:
+		name = proto.XkbRequestName(minor)
 	default:
 		name = proto.RequestName(opcode)
 	}
@@ -82,16 +85,12 @@ func (c *client) extension(opcode, minor uint8, r *proto.Reader) error {
 	case proto.GenericEventMajorOpcode:
 		return proto.DispatchGenericEvent(c, minor, r, c.w, uint16(c.seq))
 	case proto.InputMajorOpcode:
-		if c.s.cfg.XInput2 {
-			return proto.DispatchInput(c, minor, r, c.w, uint16(c.seq))
-		}
+		return proto.DispatchInput(c, minor, r, c.w, uint16(c.seq))
+	case proto.XkbMajorOpcode:
+		return proto.DispatchXkb(c, minor, r, c.w, uint16(c.seq))
 	}
 
 	return bad(proto.BadRequest, 0)
-}
-
-func (s *Server) offers(opcode uint8) bool {
-	return opcode != proto.InputMajorOpcode || s.cfg.XInput2
 }
 
 func (c *client) QueryExtension(q *proto.QueryExtensionRequest) (*proto.QueryExtensionReply, error) {
@@ -100,7 +99,7 @@ func (c *client) QueryExtension(q *proto.QueryExtensionRequest) (*proto.QueryExt
 	}
 
 	for _, e := range extensions {
-		if e.name == q.Name && c.s.offers(e.opcode) {
+		if e.name == q.Name {
 			return &proto.QueryExtensionReply{Present: true, MajorOpcode: e.opcode, FirstEvent: e.firstEvent, FirstError: e.firstError}, nil
 		}
 	}
@@ -111,9 +110,7 @@ func (c *client) QueryExtension(q *proto.QueryExtensionRequest) (*proto.QueryExt
 func (c *client) ListExtensions(q *proto.ListExtensionsRequest) (*proto.ListExtensionsReply, error) {
 	reply := &proto.ListExtensionsReply{}
 	for _, e := range extensions {
-		if c.s.offers(e.opcode) {
-			reply.Names = append(reply.Names, proto.Str{Name: e.name})
-		}
+		reply.Names = append(reply.Names, proto.Str{Name: e.name})
 	}
 
 	return reply, nil

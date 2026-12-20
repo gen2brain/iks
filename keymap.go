@@ -18,6 +18,10 @@ type keyboard struct {
 	modifiers [][]proto.Keycode
 	down      [32]byte
 	control   proto.GetKeyboardControlReply
+
+	locked, latched           uint8
+	lockedGroup, latchedGroup uint8
+	xkb                       proto.XkbGetControlsReply
 }
 
 type pointerControl struct {
@@ -63,14 +67,36 @@ func newKeyboard() keyboard {
 		kb.control.AutoRepeats[i] = 0xff
 	}
 
+	kb.xkb = proto.XkbGetControlsReply{
+		MouseKeysDfltBtn: 1, IgnoreLockModsMask: proto.ModMaskLock, IgnoreLockModsRealMods: proto.ModMaskLock,
+		RepeatDelay: 660, RepeatInterval: 40, SlowKeysDelay: 300, DebounceDelay: 300,
+		MouseKeysDelay: 160, MouseKeysInterval: 40, MouseKeysTimeToMax: 30, MouseKeysMaxSpeed: 30, MouseKeysCurve: 500,
+		AccessXTimeout: 120, EnabledControls: proto.XkbBoolCtrlAudibleBellMask,
+	}
+
 	return kb
 }
 
 func (s *Server) mappingNotify(request uint8, first proto.Keycode, count uint8) {
+	var changed uint16
+
+	switch request {
+	case proto.MappingKeyboard:
+		changed = proto.XkbMapPartKeySyms
+	case proto.MappingModifier:
+		changed = proto.XkbMapPartModifierMap
+	}
+
+	if changed != 0 {
+		s.xkbMapNotify(changed, first, count)
+	}
+
 	for _, o := range s.clients {
-		if o != nil {
-			o.send(&proto.MappingNotifyEvent{Request: request, FirstKeycode: first, Count: count})
+		if o == nil || changed != 0 && o.xkb && o.xkbMasks[proto.XkbSubMapNotify]&uint32(changed) == 0 {
+			continue
 		}
+
+		o.send(&proto.MappingNotifyEvent{Request: request, FirstKeycode: first, Count: count})
 	}
 }
 
@@ -212,6 +238,8 @@ func (c *client) SetPointerMapping(q *proto.SetPointerMappingRequest) (*proto.Se
 
 func (c *client) GetKeyboardControl(q *proto.GetKeyboardControlRequest) (*proto.GetKeyboardControlReply, error) {
 	reply := c.s.keys.control
+	reply.LedMask |= c.s.keys.indicators()
+
 	return &reply, nil
 }
 
@@ -307,6 +335,7 @@ func (c *client) ChangeKeyboardControl(q *proto.ChangeKeyboardControlRequest) er
 
 	if mask&proto.KBAutoRepeatMode != 0 {
 		on := q.AutoRepeatMode != proto.AutoRepeatModeOff
+		old := *c.s.keys.xkbControls()
 
 		switch {
 		case mask&proto.KBKey == 0:
@@ -319,6 +348,8 @@ func (c *client) ChangeKeyboardControl(q *proto.ChangeKeyboardControlRequest) er
 		default:
 			control.AutoRepeats[q.Key/8] &^= 1 << (q.Key % 8)
 		}
+
+		c.s.xkbControlsNotify(&old, proto.OpChangeKeyboardControl, 0)
 	}
 
 	return nil

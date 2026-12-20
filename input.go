@@ -87,6 +87,10 @@ type inputState struct {
 }
 
 func (s *Server) modifiers() uint16 {
+	return s.baseModifiers() | uint16(s.keys.locked|s.keys.latched)
+}
+
+func (s *Server) baseModifiers() uint16 {
 	var state uint16
 
 	for i, keys := range s.keys.modifiers {
@@ -101,7 +105,7 @@ func (s *Server) modifiers() uint16 {
 }
 
 func (s *Server) state() uint16 {
-	return s.modifiers() | s.in.buttons
+	return s.modifiers() | s.in.buttons | uint16(s.keys.effectiveGroup())<<13
 }
 
 func childToward(w, target *window) proto.Window {
@@ -875,6 +879,7 @@ func (s *Server) dispatch(in input, below *window) {
 
 func (s *Server) advance(in *input) bool {
 	in.state = s.state()
+	old := s.xkbState()
 
 	switch in.kind {
 	case inputMotion:
@@ -915,13 +920,30 @@ func (s *Server) advance(in *input) bool {
 		}
 
 		bit := byte(1) << (in.detail % 8)
+		repeat := s.keys.down[in.detail/8]&bit != 0
+
 		if in.down {
 			s.keys.down[in.detail/8] |= bit
-		} else if s.keys.down[in.detail/8]&bit == 0 {
+		} else if !repeat {
 			return false
 		} else {
 			s.keys.down[in.detail/8] &^= bit
 		}
+
+		s.xkbKeyState(in.detail, in.down, repeat)
+	}
+
+	if in.kind != inputMotion {
+		kind := uint8(proto.EvKeyPress)
+		if in.kind == inputButton {
+			kind = proto.EvButtonPress
+		}
+
+		if !in.down {
+			kind++
+		}
+
+		s.xkbStateNotify(old, in.detail, kind, 0, 0)
 	}
 
 	in.x, in.y, in.held = int(s.pointer.x), int(s.pointer.y), s.in.held

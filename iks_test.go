@@ -233,7 +233,7 @@ func (c *testClient) event(want proto.Event) {
 	p := c.events[0]
 	c.events = c.events[1:]
 
-	got := newEvent(p[0] & 0x7f)
+	got := newEvent(p)
 	if got == nil {
 		c.t.Fatalf("unknown event %d", p[0])
 	}
@@ -245,7 +245,12 @@ func (c *testClient) event(want proto.Event) {
 	}
 }
 
-func newEvent(code uint8) proto.Event {
+func newEvent(p []byte) proto.Event {
+	code := p[0] & 0x7f
+	if code == proto.XkbFirstEvent {
+		return proto.NewXkbSubEvent(p[1])
+	}
+
 	for _, f := range []func(uint8) proto.Event{proto.NewEvent, proto.NewShapeEvent, proto.NewXFixesEvent} {
 		if ev := f(code); ev != nil {
 			return ev
@@ -1429,7 +1434,7 @@ func (c *testClient) input(want proto.Event) {
 	p := c.events[0]
 	c.events = c.events[1:]
 
-	got := newEvent(p[0] & 0x7f)
+	got := newEvent(p)
 	got.Decode(proto.NewReader(c.order, p))
 
 	for _, name := range []string{"Time", "ServerTime", "Timestamp", "SelectionTimestamp"} {
@@ -2832,20 +2837,11 @@ func TestWindowManager(t *testing.T) {
 }
 
 func TestInput2(t *testing.T) {
-	plain := dial(t, New(Config{}), binary.LittleEndian, nil)
-
-	var ext proto.QueryExtensionReply
-
-	plain.reply(&proto.QueryExtensionRequest{Name: proto.InputName}, &ext)
-	if ext.Present {
-		t.Fatal("XInputExtension is offered without Config.XInput2")
-	}
-
-	plain.fail(&proto.InputXIQueryVersionRequest{MajorVersion: 2}, proto.BadRequest)
-
-	s := New(Config{Width: 200, Height: 100, XInput2: true})
+	s := New(Config{Width: 200, Height: 100})
 	c := dial(t, s, binary.BigEndian, nil)
 	root := c.setup.Roots[0].Root
+
+	var ext proto.QueryExtensionReply
 
 	c.reply(&proto.QueryExtensionRequest{Name: proto.InputName}, &ext)
 	if !ext.Present || ext.MajorOpcode != proto.InputMajorOpcode || ext.FirstEvent != proto.InputFirstEvent || ext.FirstError != proto.InputFirstError {
@@ -3063,4 +3059,320 @@ func TestInput2(t *testing.T) {
 	s.Button(3, true)
 	s.Button(3, false)
 	c.quiet()
+}
+
+func TestKeyboardExtension(t *testing.T) {
+	s := New(Config{Width: 200, Height: 100})
+	c := dial(t, s, binary.BigEndian, nil)
+	root := c.setup.Roots[0].Root
+
+	var ext proto.QueryExtensionReply
+
+	c.reply(&proto.QueryExtensionRequest{Name: proto.XkbName}, &ext)
+	if !ext.Present || ext.MajorOpcode != proto.XkbMajorOpcode || ext.FirstEvent != proto.XkbFirstEvent || ext.FirstError != proto.XkbFirstError {
+		t.Fatalf("QueryExtension %+v", ext)
+	}
+
+	c.fail(&proto.XkbGetStateRequest{DeviceSpec: proto.XkbIDUseCoreKbd}, proto.BadAccess)
+
+	var use proto.XkbUseExtensionReply
+
+	c.reply(&proto.XkbUseExtensionRequest{WantedMajor: 2}, &use)
+	if use.Supported {
+		t.Fatalf("UseExtension 2.0 %+v", use)
+	}
+
+	c.fail(&proto.XkbGetStateRequest{DeviceSpec: proto.XkbIDUseCoreKbd}, proto.BadAccess)
+
+	c.reply(&proto.XkbUseExtensionRequest{WantedMajor: 1}, &use)
+	if !use.Supported || use.ServerMajor != 1 || use.ServerMinor != 0 {
+		t.Fatalf("UseExtension %+v", use)
+	}
+
+	c.fail(&proto.XkbGetStateRequest{DeviceSpec: 9}, proto.XkbBadKeyboard)
+	c.fail(&proto.XkbSetMapRequest{DeviceSpec: xiKeyboard}, proto.BadImplementation)
+
+	const all = proto.XkbMapPartKeyTypes | proto.XkbMapPartKeySyms | proto.XkbMapPartModifierMap | proto.XkbMapPartExplicitComponents |
+		proto.XkbMapPartKeyActions | proto.XkbMapPartKeyBehaviors | proto.XkbMapPartVirtualMods | proto.XkbMapPartVirtualModMap
+
+	var m proto.XkbGetMapReply
+
+	c.reply(&proto.XkbGetMapRequest{DeviceSpec: proto.XkbIDUseCoreKbd, Full: all}, &m)
+
+	key := func(code int) proto.XkbKeySymMap { return m.SymsRtrn[code-minKeycode] }
+
+	if m.DeviceID != xiKeyboard || m.MinKeyCode != minKeycode || m.MaxKeyCode != maxKeycode || m.Present != all ||
+		m.NTypes != xkbTypes || m.TotalTypes != xkbTypes || len(m.TypesRtrn) != xkbTypes || len(m.SymsRtrn) != keycodes ||
+		m.FirstKeyAction != minKeycode || len(m.ActsRtrnCount) != keycodes || m.VirtualMods != 1<<xkbVmods-1 || len(m.VmodsRtrn) != xkbVmods {
+		t.Fatalf("GetMap %+v", m)
+	}
+
+	if a := key(38); a.KtIndex[0] != xkbTypeAlpha || a.GroupInfo != 1 || a.Width != 2 || !slices.Equal(a.Syms, []proto.Keysym{'a', 'A'}) {
+		t.Fatalf("key a %+v", a)
+	}
+
+	if one := key(10); one.KtIndex[0] != xkbTypeTwo || !slices.Equal(one.Syms, []proto.Keysym{'1', '!'}) {
+		t.Fatalf("key 1 %+v", one)
+	}
+
+	if esc := key(9); esc.KtIndex[0] != xkbTypeOne || esc.Width != 1 || !slices.Equal(esc.Syms, []proto.Keysym{0xff1b}) {
+		t.Fatalf("key Escape %+v", esc)
+	}
+
+	if pad := key(79); pad.KtIndex[0] != xkbTypeOne || !slices.Equal(pad.Syms, []proto.Keysym{0xffb7}) {
+		t.Fatalf("key KP_7 %+v", pad)
+	}
+
+	if none := key(200); none.GroupInfo != 0 || none.Width != 0 || len(none.Syms) != 0 {
+		t.Fatalf("unused key %+v", none)
+	}
+
+	if keypad := m.TypesRtrn[xkbTypeKeypad]; keypad.NumLevels != 2 || keypad.ModsMask != proto.ModMaskShift|proto.ModMask2 || len(keypad.Map) != 2 ||
+		!keypad.Map[1].Active || keypad.Map[1].ModsMask != proto.ModMask2 {
+		t.Fatalf("KEYPAD %+v", keypad)
+	}
+
+	if m.VmodsRtrn[xkbNumLock] != proto.ModMask2 || m.VmodsRtrn[xkbAlt] != proto.ModMask1 || m.VmodsRtrn[xkbSuper] != proto.ModMask4 {
+		t.Fatalf("virtual modifiers %v", m.VmodsRtrn)
+	}
+
+	if !slices.Contains(m.ModmapRtrn, proto.XkbKeyModMap{Keycode: 50, Mods: proto.ModMaskShift}) ||
+		!slices.Contains(m.VmodmapRtrn, proto.XkbKeyVModMap{Keycode: 64, Vmods: 1 << xkbAlt}) || int(m.TotalModMapKeys) != len(m.ModmapRtrn) {
+		t.Fatalf("modifier map %+v %+v", m.ModmapRtrn, m.VmodmapRtrn)
+	}
+
+	if m.ActsRtrnCount[50-minKeycode] != 1 || m.ActsRtrnCount[66-minKeycode] != 1 || m.ActsRtrnCount[38-minKeycode] != 0 || int(m.TotalActions) != len(m.ActsRtrnActs) ||
+		!slices.Contains(m.ActsRtrnActs, proto.XkbAction{proto.XkbSATypeLockMods, 0, proto.ModMaskLock, proto.ModMaskLock}) {
+		t.Fatalf("actions %v %v", m.ActsRtrnCount, m.ActsRtrnActs)
+	}
+
+	c.reply(&proto.XkbGetMapRequest{DeviceSpec: xiKeyboard, Partial: proto.XkbMapPartKeySyms, FirstKeySym: 38, NKeySyms: 2}, &m)
+	if m.FirstKeySym != 38 || m.NKeySyms != 2 || len(m.SymsRtrn) != 2 || m.TotalSyms != 4 || m.NTypes != 0 || m.SymsRtrn[1].Syms[0] != 's' {
+		t.Fatalf("partial GetMap %+v", m)
+	}
+
+	c.fail(&proto.XkbGetMapRequest{DeviceSpec: xiKeyboard, Partial: proto.XkbMapPartKeySyms, FirstKeySym: 250, NKeySyms: 9}, proto.BadValue)
+	c.fail(&proto.XkbGetMapRequest{DeviceSpec: xiKeyboard, Partial: proto.XkbMapPartKeySyms, Full: proto.XkbMapPartKeySyms}, proto.BadMatch)
+
+	var names proto.XkbGetNamesReply
+
+	c.reply(&proto.XkbGetNamesRequest{DeviceSpec: xiKeyboard, Which: 1<<14 - 1}, &names)
+	if names.Which != 0x1bfd || len(names.TypeNames) != xkbTypes || !slices.Equal(names.NLevelsPerType, []uint8{1, 2, 2, 2}) || len(names.KtLevelNames) != 7 ||
+		names.TypeNames[xkbTypeAlpha] != c.atom("ALPHABETIC") || names.VirtualModNames[xkbNumLock] != c.atom("NumLock") ||
+		names.IndicatorNames[0] != c.atom("Caps Lock") || names.GroupNames != 1 || len(names.Groups) != 1 || len(names.KeyNames) != keycodes ||
+		string(names.KeyNames[38-minKeycode].Name[:]) != "I038" || names.KeycodesName == 0 {
+		t.Fatalf("GetNames %+v", names)
+	}
+
+	var controls proto.XkbGetControlsReply
+
+	c.reply(&proto.XkbGetControlsRequest{DeviceSpec: xiKeyboard}, &controls)
+	if controls.NumGroups != 1 || controls.RepeatDelay != 660 || controls.EnabledControls != proto.XkbBoolCtrlRepeatKeys|proto.XkbBoolCtrlAudibleBellMask ||
+		controls.PerKeyRepeat[5] != 0xff {
+		t.Fatalf("GetControls %+v", controls)
+	}
+
+	var compat proto.XkbGetCompatMapReply
+
+	c.reply(&proto.XkbGetCompatMapRequest{DeviceSpec: xiKeyboard, Groups: 3, GetAllSI: true}, &compat)
+	if compat.GroupsRtrn != 3 || len(compat.GroupRtrn) != 2 || compat.NTotalSI != 0 {
+		t.Fatalf("GetCompatMap %+v", compat)
+	}
+
+	var leds proto.XkbGetIndicatorMapReply
+
+	c.reply(&proto.XkbGetIndicatorMapRequest{DeviceSpec: xiKeyboard, Which: 0xffffffff}, &leds)
+	if len(leds.Maps) != 32 || leds.Maps[0].Mods != proto.ModMaskLock || leds.Maps[0].WhichMods != proto.XkbIMModsWhichUseLocked ||
+		leds.Maps[1].Mods != proto.ModMask2 || leds.Maps[1].Vmods != 1<<xkbNumLock || leds.Maps[5] != (proto.XkbIndicatorMap{}) {
+		t.Fatalf("GetIndicatorMap %+v", leds)
+	}
+
+	var flags proto.XkbPerClientFlagsReply
+
+	c.reply(&proto.XkbPerClientFlagsRequest{
+		DeviceSpec: xiKeyboard, Change: proto.XkbPerClientFlagDetectableAutoRepeat, Value: proto.XkbPerClientFlagDetectableAutoRepeat,
+	}, &flags)
+
+	if flags.Value != proto.XkbPerClientFlagDetectableAutoRepeat || flags.Supported != xkbPerClient {
+		t.Fatalf("PerClientFlags %+v", flags)
+	}
+
+	c.fail(&proto.XkbPerClientFlagsRequest{DeviceSpec: xiKeyboard, Change: 1 << 9}, proto.BadValue)
+	c.fail(&proto.XkbSelectEventsRequest{DeviceSpec: xiKeyboard, AffectWhich: 1 << 12}, proto.BadValue)
+	c.fail(&proto.XkbSelectEventsRequest{DeviceSpec: xiKeyboard, AffectWhich: 4, Clear: 4, SelectAll: 4}, proto.BadMatch)
+
+	c.ok(&proto.XkbSelectEventsRequest{
+		DeviceSpec: proto.XkbIDUseCoreKbd, AffectWhich: proto.XkbEventTypeStateNotify | proto.XkbEventTypeMapNotify | proto.XkbEventTypeIndicatorStateNotify,
+		SelectAll: proto.XkbEventTypeIndicatorStateNotify, AffectMap: proto.XkbMapPartKeySyms, Map: proto.XkbMapPartKeySyms,
+		AffectState:  proto.XkbStatePartModifierState | proto.XkbStatePartModifierLock | proto.XkbStatePartPointerButtons,
+		StateDetails: proto.XkbStatePartModifierState | proto.XkbStatePartModifierLock,
+	})
+
+	plain := dial(t, s, binary.LittleEndian, nil)
+	w := plain.window(root, 0, 0, 50, 50, proto.EventMaskKeyPress)
+	plain.ok(&proto.MapWindowRequest{Window: w})
+	plain.ok(&proto.SetInputFocusRequest{Focus: w})
+	plain.sync()
+
+	const modState = proto.XkbStatePartModifierState | proto.XkbStatePartCompatState | proto.XkbStatePartGrabMods | proto.XkbStatePartCompatGrabMods |
+		proto.XkbStatePartLookupMods | proto.XkbStatePartCompatLookupMods
+
+	state := func(base, locked uint8, changed uint16, code proto.Keycode, kind uint8) *proto.XkbStateNotifyEvent {
+		mods := base | locked
+
+		return &proto.XkbStateNotifyEvent{
+			DeviceID: xiKeyboard, Mods: mods, BaseMods: base, LockedMods: locked, CompatState: mods, GrabMods: mods, CompatGrabMods: mods,
+			LookupMods: mods, CompatLoockupMods: mods, Changed: changed, Keycode: code, EventType: kind,
+		}
+	}
+
+	press := func(code proto.Keycode, mods uint16) *proto.KeyPressEvent {
+		return &proto.KeyPressEvent{Detail: code, Root: root, Event: w, RootX: 0, RootY: 0, State: mods, SameScreen: true}
+	}
+
+	s.Key(50, true)
+	c.input(state(proto.ModMaskShift, 0, modState|proto.XkbStatePartModifierBase, 50, proto.EvKeyPress))
+	plain.input(press(50, 0))
+
+	s.Button(1, true)
+	s.Button(1, false)
+	s.Key(50, false)
+	c.input(state(0, 0, modState|proto.XkbStatePartModifierBase, 50, proto.EvKeyRelease))
+
+	s.Key(66, true)
+	c.input(state(proto.ModMaskLock, proto.ModMaskLock, modState|proto.XkbStatePartModifierBase|proto.XkbStatePartModifierLock, 66, proto.EvKeyPress))
+	c.input(&proto.XkbIndicatorStateNotifyEvent{DeviceID: xiKeyboard, State: 1, StateChanged: 1})
+	plain.input(press(66, 0))
+
+	s.Key(66, true)
+	s.Key(66, false)
+	plain.input(press(66, proto.ModMaskLock))
+
+	s.Key(38, true)
+	plain.input(press(38, proto.ModMaskLock))
+	s.Key(38, false)
+
+	var st proto.XkbGetStateReply
+
+	c.reply(&proto.XkbGetStateRequest{DeviceSpec: xiKeyboard}, &st)
+	if st.Mods != proto.ModMaskLock || st.BaseMods != 0 || st.LockedMods != proto.ModMaskLock || st.Group != 0 {
+		t.Fatalf("GetState %+v", st)
+	}
+
+	var led proto.XkbGetIndicatorStateReply
+
+	c.reply(&proto.XkbGetIndicatorStateRequest{DeviceSpec: xiKeyboard}, &led)
+	if led.State != 1 {
+		t.Fatalf("GetIndicatorState %+v", led)
+	}
+
+	var named proto.XkbGetNamedIndicatorReply
+
+	c.reply(&proto.XkbGetNamedIndicatorRequest{
+		DeviceSpec: xiKeyboard, LedClass: proto.XkbLedClassDfltXIClass, LedID: proto.XkbIDDfltXIId, Indicator: c.atom("Caps Lock"),
+	}, &named)
+
+	if !named.Found || !named.On || named.Ndx != 0 || named.MapMods != proto.ModMaskLock {
+		t.Fatalf("GetNamedIndicator %+v", named)
+	}
+
+	var core proto.GetKeyboardControlReply
+
+	c.reply(&proto.GetKeyboardControlRequest{}, &core)
+	if core.LedMask != 1 {
+		t.Fatalf("GetKeyboardControl leds %#x", core.LedMask)
+	}
+
+	c.ok(&proto.XkbLatchLockStateRequest{DeviceSpec: xiKeyboard, AffectModLocks: proto.ModMaskLock})
+
+	unlocked := state(0, 0, modState|proto.XkbStatePartModifierLock, 0, 0)
+	unlocked.RequestMajor, unlocked.RequestMinor = proto.XkbMajorOpcode, proto.XkbOpLatchLockState
+	c.input(unlocked)
+	c.input(&proto.XkbIndicatorStateNotifyEvent{DeviceID: xiKeyboard, StateChanged: 1})
+
+	c.ok(&proto.XkbLatchLockStateRequest{DeviceSpec: xiKeyboard, LockGroup: true, GroupLock: 1})
+	c.fail(&proto.XkbLatchLockStateRequest{DeviceSpec: xiKeyboard, LockGroup: true, GroupLock: 4}, proto.BadValue)
+
+	c.reply(&proto.XkbGetStateRequest{DeviceSpec: xiKeyboard}, &st)
+	if st.LockedGroup != 1 || st.Group != 0 {
+		t.Fatalf("GetState with one group %+v", st)
+	}
+
+	c.ok(&proto.ChangeKeyboardMappingRequest{KeycodeCount: 1, FirstKeycode: 200, KeysymsPerKeycode: 4, Keysyms: []proto.Keysym{'x', 'X', 'y', 'Y'}})
+	c.input(&proto.XkbMapNotifyEvent{
+		DeviceID: xiKeyboard, Changed: proto.XkbMapPartKeySyms, MinKeyCode: minKeycode, MaxKeyCode: maxKeycode,
+		FirstKeySym: 200, NKeySyms: 1, FirstKeyAct: 200, NKeyActs: 1,
+	})
+	c.input(&proto.MappingNotifyEvent{Request: proto.MappingKeyboard, FirstKeycode: 200, Count: 1})
+	plain.input(&proto.MappingNotifyEvent{Request: proto.MappingKeyboard, FirstKeycode: 200, Count: 1})
+
+	c.reply(&proto.XkbGetMapRequest{DeviceSpec: xiKeyboard, Partial: proto.XkbMapPartKeySyms, FirstKeySym: 200, NKeySyms: 1}, &m)
+	if two := m.SymsRtrn[0]; two.GroupInfo != 2 || two.Width != 2 || two.KtIndex != [4]uint8{xkbTypeAlpha, xkbTypeAlpha} ||
+		!slices.Equal(two.Syms, []proto.Keysym{'x', 'X', 'y', 'Y'}) {
+		t.Fatalf("key with two groups %+v", two)
+	}
+
+	c.reply(&proto.XkbGetStateRequest{DeviceSpec: xiKeyboard}, &st)
+	c.reply(&proto.XkbGetControlsRequest{DeviceSpec: xiKeyboard}, &controls)
+
+	if st.Group != 1 || controls.NumGroups != 2 {
+		t.Fatalf("second group: state %+v, %d groups", st, controls.NumGroups)
+	}
+
+	s.Key(38, true)
+	plain.input(press(38, 1<<13))
+	s.Key(38, false)
+
+	c.ok(&proto.SetModifierMappingRequest{KeycodesPerModifier: 1, Keycodes: []proto.Keycode{50, 66, 37, 64, 77, 0, 133, 0}})
+	plain.input(&proto.MappingNotifyEvent{Request: proto.MappingModifier})
+	c.quiet()
+
+	other := dial(t, s, binary.LittleEndian, nil)
+	other.reply(&proto.XkbUseExtensionRequest{WantedMajor: 1}, &use)
+	other.ok(&proto.XkbSelectEventsRequest{
+		DeviceSpec: xiKeyboard, AffectWhich: proto.XkbEventTypeBellNotify | proto.XkbEventTypeControlsNotify,
+		SelectAll: proto.XkbEventTypeBellNotify | proto.XkbEventTypeControlsNotify,
+	})
+
+	c.ok(&proto.XkbBellRequest{DeviceSpec: xiKeyboard, BellClass: proto.XkbBellClassDfltXIClass, BellID: proto.XkbIDDfltXIId, Percent: 100, Window: w})
+	other.input(&proto.XkbBellNotifyEvent{DeviceID: xiKeyboard, Percent: 100, Pitch: 400, Duration: 100, Window: w})
+	c.fail(&proto.XkbBellRequest{DeviceSpec: xiKeyboard, Percent: 101}, proto.BadValue)
+
+	c.ok(&proto.XkbSetControlsRequest{
+		DeviceSpec: xiKeyboard, ChangeControls: proto.XkbBoolCtrlRepeatKeys | proto.XkbControlControlsEnabled, RepeatDelay: 300, RepeatInterval: 20,
+		AffectEnabledControls: proto.XkbBoolCtrlRepeatKeys,
+	})
+	other.input(&proto.XkbControlsNotifyEvent{
+		DeviceID: xiKeyboard, NumGroups: 2, ChangedControls: proto.XkbBoolCtrlRepeatKeys | proto.XkbControlControlsEnabled,
+		EnabledControls: proto.XkbBoolCtrlAudibleBellMask, EnabledControlChanges: proto.XkbBoolCtrlRepeatKeys,
+		RequestMajor: proto.XkbMajorOpcode, RequestMinor: proto.XkbOpSetControls,
+	})
+
+	c.reply(&proto.GetKeyboardControlRequest{}, &core)
+	if core.GlobalAutoRepeat != proto.AutoRepeatModeOff {
+		t.Fatal("RepeatKeys off left the core auto-repeat on")
+	}
+
+	c.fail(&proto.XkbSetControlsRequest{DeviceSpec: xiKeyboard, ChangeControls: proto.XkbBoolCtrlRepeatKeys}, proto.BadValue)
+
+	var info proto.XkbGetDeviceInfoReply
+
+	c.reply(&proto.XkbGetDeviceInfoRequest{DeviceSpec: xiKeyboard, Wanted: 0x1f}, &info)
+	if info.Name != "Virtual core keyboard" || info.Supported != proto.XkbXIFeatureKeyboards || info.Unsupported != 0x1e {
+		t.Fatalf("GetDeviceInfo %+v", info)
+	}
+
+	var found proto.XkbGetKbdByNameReply
+
+	c.reply(&proto.XkbGetKbdByNameRequest{DeviceSpec: xiKeyboard, Need: 0xff, Load: true}, &found)
+	if found.Loaded || found.Found != 0 || found.Reported != 0 {
+		t.Fatalf("GetKbdByName %+v", found)
+	}
+
+	c.ok(&proto.ChangeKeyboardMappingRequest{KeycodeCount: 1, FirstKeycode: 201, KeysymsPerKeycode: 2, Keysyms: []proto.Keysym{0xff95, 0xffb7}})
+	c.reply(&proto.XkbGetMapRequest{DeviceSpec: xiKeyboard, Partial: proto.XkbMapPartKeySyms, FirstKeySym: 201, NKeySyms: 1}, &m)
+
+	if pad := m.SymsRtrn[0]; pad.KtIndex[0] != xkbTypeKeypad || !slices.Equal(pad.Syms, []proto.Keysym{0xff95, 0xffb7}) {
+		t.Fatalf("keypad key %+v", pad)
+	}
 }

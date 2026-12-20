@@ -45,7 +45,6 @@ type Config struct {
 	Trace  func(client int, request string, err error)
 
 	WindowManager bool
-	XInput2       bool
 }
 
 type Server struct {
@@ -397,6 +396,7 @@ func (s *Server) remove(c *client) {
 	}
 
 	s.releaseGrabs(c)
+	s.xkbReset(c)
 	s.unselect(s.root, c)
 
 	if c.closeDown != proto.CloseDownDestroyAll {

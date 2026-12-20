@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"reflect"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -82,8 +83,40 @@ func mend(v reflect.Value) {
 	}
 }
 
+func counted(v reflect.Value) {
+	switch v.Kind() {
+	case reflect.Pointer:
+		counted(v.Elem())
+	case reflect.Slice:
+		for i := range v.Len() {
+			counted(v.Index(i))
+		}
+	case reflect.Struct:
+		for i := range v.NumField() {
+			counted(v.Field(i))
+		}
+
+		for _, pair := range [][2]string{{"Groups", "GroupMaps"}, {"GroupsRtrn", "GroupRtrn"}, {"Which", "Maps"}, {"NamesPresent", "Names"}, {"MapsPresent", "Maps"}} {
+			if mask, list := v.FieldByName(pair[0]), v.FieldByName(pair[1]); mask.IsValid() && list.IsValid() && list.Kind() == reflect.Slice {
+				n := bits.OnesCount64(mask.Uint())
+				list.Set(reflect.MakeSlice(list.Type(), n, n))
+			}
+		}
+	}
+}
+
 func fix(rng *rand.Rand, v any) {
 	mend(reflect.ValueOf(v))
+
+	if e := reflect.ValueOf(v).Elem(); strings.HasPrefix(e.Type().Name(), "Xkb") {
+		for _, name := range []string{"Present", "Which", "Reported"} {
+			if f := e.FieldByName(name); f.IsValid() {
+				f.SetUint(0)
+			}
+		}
+
+		counted(reflect.ValueOf(v))
+	}
 
 	format := []uint8{8, 16, 32}[rng.IntN(3)]
 	units := rng.IntN(4)
@@ -149,16 +182,19 @@ type protocol struct {
 	events      int
 	NewGeneric  func(uint16) Event
 	generics    int
+	NewSub      func(uint8) Event
+	subs        int
 }
 
 var protocols = []protocol{
-	{"core", false, NewRequest, NewReply, NewEvent, RequestName, 120, 40, 33, nil, 0},
-	{"XC-MISC", true, NewXCMiscRequest, NewXCMiscReply, NewXCMiscEvent, XCMiscRequestName, 3, 3, 0, nil, 0},
-	{"SHAPE", true, NewShapeRequest, NewShapeReply, NewShapeEvent, ShapeRequestName, 9, 4, 1, nil, 0},
-	{"RENDER", true, NewRenderRequest, NewRenderReply, NewRenderEvent, RenderRequestName, 31, 4, 0, nil, 0},
-	{"XFIXES", true, NewXFixesRequest, NewXFixesReply, NewXFixesEvent, XFixesRequestName, 35, 6, 2, nil, 0},
-	{"Generic Event Extension", true, NewGenericEventRequest, NewGenericEventReply, NewGenericEventEvent, GenericEventRequestName, 1, 1, 0, nil, 0},
-	{"XInputExtension", true, NewInputRequest, NewInputReply, NewInputEvent, InputRequestName, 61, 33, 17, NewInputGenericEvent, 32},
+	{"core", false, NewRequest, NewReply, NewEvent, RequestName, 120, 40, 33, nil, 0, nil, 0},
+	{"XC-MISC", true, NewXCMiscRequest, NewXCMiscReply, NewXCMiscEvent, XCMiscRequestName, 3, 3, 0, nil, 0, nil, 0},
+	{"SHAPE", true, NewShapeRequest, NewShapeReply, NewShapeEvent, ShapeRequestName, 9, 4, 1, nil, 0, nil, 0},
+	{"RENDER", true, NewRenderRequest, NewRenderReply, NewRenderEvent, RenderRequestName, 31, 4, 0, nil, 0, nil, 0},
+	{"XFIXES", true, NewXFixesRequest, NewXFixesReply, NewXFixesEvent, XFixesRequestName, 35, 6, 2, nil, 0, nil, 0},
+	{"Generic Event Extension", true, NewGenericEventRequest, NewGenericEventReply, NewGenericEventEvent, GenericEventRequestName, 1, 1, 0, nil, 0, nil, 0},
+	{"XInputExtension", true, NewInputRequest, NewInputReply, NewInputEvent, InputRequestName, 61, 33, 17, NewInputGenericEvent, 32, nil, 0},
+	{"XKEYBOARD", true, NewXkbRequest, NewXkbReply, NewXkbEvent, XkbRequestName, 24, 14, 0, nil, 0, NewXkbSubEvent, 12},
 }
 
 func TestRequests(t *testing.T) {
@@ -167,6 +203,46 @@ func TestRequests(t *testing.T) {
 		p.testReplies(t)
 		p.testEvents(t)
 		p.testGenerics(t)
+		p.testSubs(t)
+	}
+}
+
+func (p protocol) testSubs(t *testing.T) {
+	rng := rand.New(rand.NewPCG(11, 12))
+	count := 0
+
+	for kind := range 256 {
+		if p.NewSub == nil || p.NewSub(uint8(kind)) == nil {
+			continue
+		}
+
+		count++
+
+		for _, order := range orders {
+			for range 50 {
+				e0 := p.NewSub(uint8(kind))
+				fill(rng, reflect.ValueOf(e0).Elem())
+
+				w := NewWriter(order)
+				e0.Encode(w, 0x4321)
+
+				if len(w.B) != 32 || w.B[0] != e0.Code() || w.B[1] != uint8(kind) || order.Uint16(w.B[2:]) != 0x4321 {
+					t.Fatalf("%s event %d: %d bytes, header % x", p.name, kind, len(w.B), w.B[:4])
+				}
+
+				e1 := p.NewSub(uint8(kind))
+				r := NewReader(order, w.B)
+				e1.Decode(r)
+
+				if r.Bad() || !reflect.DeepEqual(e0, e1) {
+					t.Fatalf("%s event %d: round trip\n%+v\n%+v", p.name, kind, e0, e1)
+				}
+			}
+		}
+	}
+
+	if count != p.subs {
+		t.Fatalf("%s: %d events with a subtype, want %d", p.name, count, p.subs)
 	}
 }
 
