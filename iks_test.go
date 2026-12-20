@@ -4081,6 +4081,80 @@ func TestHardening(t *testing.T) {
 	s.KeySym('A', false)
 	c.input(&proto.KeyReleaseEvent{Detail: 38, Root: root, Event: keys, SameScreen: true})
 
+	shapeOf := func(w proto.Window) *region {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+
+		return s.res[uint32(w)].(*window).shape[proto.ShapeSKBounding]
+	}
+
+	bare := c.window(root, 60, 60, 20, 20, proto.EventMaskStructureNotify)
+	cut := c.window(root, 60, 60, 20, 20, 0)
+	c.ok(&proto.ShapeRectanglesRequest{Operation: proto.ShapeSOSet, DestinationKind: proto.ShapeSKBounding, DestinationWindow: cut, Rectangles: []proto.Rectangle{{Width: 5, Height: 5}}})
+	c.ok(&proto.ShapeMaskRequest{Operation: proto.ShapeSOSubtract, DestinationKind: proto.ShapeSKBounding, DestinationWindow: cut})
+	c.ok(&proto.ShapeMaskRequest{Operation: proto.ShapeSOInvert, DestinationKind: proto.ShapeSKBounding, DestinationWindow: cut})
+	c.sync()
+
+	if shapeOf(cut) != nil {
+		t.Fatal("ShapeMask without a bitmap left a shape")
+	}
+
+	c.ok(&proto.ShapeCombineRequest{Operation: proto.ShapeSOSet, DestinationKind: proto.ShapeSKBounding, SourceKind: proto.ShapeSKBounding, DestinationWindow: cut, XOffset: 3, SourceWindow: bare})
+	c.sync()
+
+	if got := shapeOf(cut); got == nil || got.bounds() != (rect{3, 0, 23, 20}) {
+		t.Fatalf("ShapeCombine from an uncut window gave %+v", got)
+	}
+
+	c.ok(&proto.ConfigureWindowRequest{Window: bare, ValueMask: proto.ConfigWindowX | proto.ConfigWindowWidth, X: 60, Width: 20})
+	c.quiet()
+
+	c.fail(&proto.ChangeWindowAttributesRequest{Window: bare, ValueMask: 1 << 20}, proto.BadValue)
+	c.fail(&proto.ConfigureWindowRequest{Window: bare, ValueMask: 1 << 9}, proto.BadValue)
+	c.fail(&proto.ChangeGCRequest{Gc: c.gc(proto.Drawable(root), 0, proto.CreateGCRequest{}), ValueMask: 1 << 25}, proto.BadValue)
+
+	hints := New(Config{Width: 100, Height: 100})
+	first, second := dial(t, hints, binary.LittleEndian, nil), dial(t, hints, binary.LittleEndian, nil)
+	area := first.window(root, 0, 0, 50, 50, proto.EventMaskPointerMotion|proto.EventMaskPointerMotionHint)
+	first.ok(&proto.MapWindowRequest{Window: area})
+	first.sync()
+	second.selectInput(area, proto.EventMaskPointerMotion|proto.EventMaskPointerMotionHint)
+	second.sync()
+
+	hints.Motion(5, 5)
+
+	for _, o := range []*testClient{first, second} {
+		o.input(&proto.MotionNotifyEvent{Detail: proto.MotionHint, Root: root, Event: area, RootX: 5, RootY: 5, EventX: 5, EventY: 5, SameScreen: true})
+	}
+
+	hints.Close()
+
+	select {
+	case _, open := <-hints.Updates():
+		for open {
+			_, open = <-hints.Updates()
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Updates did not end with Close")
+	}
+
+	managed := New(Config{Width: 200, Height: 200, WindowManager: true})
+	app := dial(t, managed, binary.LittleEndian, nil)
+	top := app.window(root, 10, 10, 50, 50, 0)
+	host := app.window(root, 100, 100, 80, 80, 0)
+	app.ok(&proto.MapWindowRequest{Window: top})
+	app.sync()
+	app.ok(&proto.ReparentWindowRequest{Window: top, Parent: host})
+	app.sync()
+
+	managed.mu.Lock()
+	frames, parent := len(managed.wm.frames), managed.res[uint32(top)].(*window).parent.id
+	managed.mu.Unlock()
+
+	if frames != 0 || parent != host {
+		t.Fatalf("%d frames, parent 0x%x after the managed window was reparented away", frames, parent)
+	}
+
 	s.SetClipboard("host")
 	c.sync()
 

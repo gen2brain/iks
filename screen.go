@@ -188,6 +188,10 @@ func (s *Server) announce() {
 }
 
 func (s *Server) signal() {
+	if s.ended {
+		return
+	}
+
 	select {
 	case s.updates <- struct{}{}:
 	default:

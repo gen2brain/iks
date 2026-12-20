@@ -75,43 +75,29 @@ func (s *Server) setShape(w *window, kind proto.ShapeKind, op proto.ShapeOp, src
 
 	dst := w.shape[kind]
 
-	switch op {
-	case proto.ShapeSOSet:
+	switch {
+	case src == nil && dst == nil:
+		return nil
+	case src == nil:
+		dst = nil
+	case op == proto.ShapeSOSet:
 		dst = src
-	case proto.ShapeSOUnion:
-		if dst != nil && src != nil {
-			u := dst.union(*src)
-			dst = &u
-		} else {
-			dst = nil
-		}
-	case proto.ShapeSOIntersect:
-		if dst != nil && src != nil {
-			i := dst.intersect(*src)
-			dst = &i
-		} else if dst == nil {
-			dst = src
-		}
-	case proto.ShapeSOSubtract:
-		if src == nil {
-			dst = &region{}
-		} else {
-			d := w.shapeRegion(kind).subtract(*src)
-			dst = &d
-		}
-	case proto.ShapeSOInvert:
-		switch {
-		case dst == nil:
-			dst = &region{}
-		case src == nil:
-			d := rectRegion(w.defaultShape(kind)).subtract(*dst)
-			dst = &d
-		default:
-			d := src.subtract(*dst)
-			dst = &d
-		}
-	default:
-		return bad(proto.BadValue, uint32(op))
+	case op == proto.ShapeSOUnion && dst != nil:
+		u := dst.union(*src)
+		dst = &u
+	case op == proto.ShapeSOIntersect && dst != nil:
+		i := dst.intersect(*src)
+		dst = &i
+	case op == proto.ShapeSOIntersect:
+		dst = src
+	case op == proto.ShapeSOSubtract:
+		d := w.shapeRegion(kind).subtract(*src)
+		dst = &d
+	case op == proto.ShapeSOInvert && dst != nil:
+		d := src.subtract(*dst)
+		dst = &d
+	case op == proto.ShapeSOInvert:
+		dst = &region{}
 	}
 
 	w.shape[kind] = dst
@@ -195,11 +181,7 @@ func (c *client) ShapeCombine(q *proto.ShapeCombineRequest) error {
 		return err
 	}
 
-	if from.shape[q.SourceKind] == nil {
-		return s.setShape(w, q.DestinationKind, q.Operation, nil)
-	}
-
-	src := from.shape[q.SourceKind].translate(int(q.XOffset), int(q.YOffset))
+	src := from.shapeRegion(q.SourceKind).translate(int(q.XOffset), int(q.YOffset))
 
 	return s.setShape(w, q.DestinationKind, q.Operation, &src)
 }

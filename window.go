@@ -243,6 +243,10 @@ func (s *Server) selectInput(c *client, w *window, mask uint32) error {
 }
 
 func (s *Server) setAttributes(c *client, w *window, q *proto.ChangeWindowAttributesRequest) error {
+	if q.ValueMask&^(proto.CWCursor<<1-1) != 0 {
+		return bad(proto.BadValue, q.ValueMask)
+	}
+
 	if w.class == proto.WindowClassInputOnly && q.ValueMask&^inputOnlyAttributes != 0 {
 		return bad(proto.BadMatch, 0)
 	}
@@ -605,6 +609,10 @@ func (s *Server) destroyTree(w *window) {
 	w.pictures = nil
 	w.parent.children = slices.DeleteFunc(w.parent.children, func(o *window) bool { return o == w })
 	w.dead, w.mapped = true, false
+	for _, p := range w.props {
+		s.propBytes -= int64(len(p.data))
+	}
+
 	w.selects, w.props = nil, nil
 	s.paintWith(&w.attr.back, background{})
 	s.paintWith(&w.attr.border, background{})
@@ -980,6 +988,10 @@ func (c *client) ConfigureWindow(q *proto.ConfigureWindowRequest) error {
 
 	mask := q.ValueMask
 
+	if mask&^(proto.ConfigWindowStackMode<<1-1) != 0 {
+		return bad(proto.BadValue, uint32(mask))
+	}
+
 	if w.class == proto.WindowClassInputOnly && mask&proto.ConfigWindowBorderWidth != 0 {
 		return bad(proto.BadMatch, 0)
 	}
@@ -1075,17 +1087,19 @@ func (c *client) ConfigureWindow(q *proto.ConfigureWindowRequest) error {
 		w.discard = true
 	}
 
+	changed := x != w.x || y != w.y || width != w.width || height != w.height || border != w.border
 	w.x, w.y, w.width, w.height, w.border = x, y, width, height, border
-	s.dirty = true
 
 	restacked := false
 	if mask&proto.ConfigWindowStackMode != 0 {
 		restacked = w.restack(sibling, q.StackMode)
 	}
 
-	if mask&^(proto.ConfigWindowSibling|proto.ConfigWindowStackMode) == 0 && !restacked {
+	if !changed && !restacked {
 		return nil
 	}
+
+	s.dirty = true
 
 	w.notify(func(event proto.Window) proto.Event {
 		return &proto.ConfigureNotifyEvent{

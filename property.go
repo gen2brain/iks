@@ -44,6 +44,7 @@ func (s *Server) propertyNotify(w *window, name proto.Atom, state uint8) {
 func (s *Server) deleteProperty(w *window, name proto.Atom) {
 	if p := w.property(name); p != nil {
 		w.props = slices.DeleteFunc(w.props, func(o *property) bool { return o == p })
+		s.propBytes -= int64(len(p.data))
 		s.propertyNotify(w, name, proto.PropertyDelete)
 	}
 }
@@ -79,13 +80,26 @@ func (c *client) ChangeProperty(q *proto.ChangePropertyRequest) error {
 
 	p := w.property(q.Property)
 
+	grow := int64(len(data))
+	if p != nil && q.Mode == proto.PropModeReplace {
+		grow -= int64(len(p.data))
+	}
+
+	if p != nil && q.Mode != proto.PropModeReplace && (p.typ != q.Type || p.format != q.Format) {
+		return bad(proto.BadMatch, 0)
+	}
+
+	if s.propBytes+grow > maxProperties {
+		return bad(proto.BadAlloc, 0)
+	}
+
+	s.propBytes += grow
+
 	switch {
 	case p == nil:
 		w.props = append(w.props, &property{name: q.Property, typ: q.Type, format: q.Format, data: data})
 	case q.Mode == proto.PropModeReplace:
 		p.typ, p.format, p.data = q.Type, q.Format, data
-	case p.typ != q.Type || p.format != q.Format:
-		return bad(proto.BadMatch, 0)
 	case q.Mode == proto.PropModeAppend:
 		p.data = append(p.data, data...)
 	default:

@@ -1,6 +1,7 @@
 package iks
 
 import (
+	"cmp"
 	"math"
 	"slices"
 
@@ -685,19 +686,20 @@ func (p *painter) thinArc(g *gc, sh arcShape) {
 		return
 	}
 
-	seen := map[[2]int]bool{}
+	within := p.local()
+
+	var points [][2]int
 
 	put := func(x, y int) {
-		if at := [2]int{x, y}; !seen[at] && sh.covers(x, y) {
-			seen[at] = true
-			p.point(x, y)
+		if within.contains(x, y) && sh.covers(x, y) {
+			points = append(points, [2]int{x, y})
 		}
 	}
 
 	low := func(v float64) int { return int(math.Ceil(v - 0.5)) }
 	high := func(v float64) int { return int(math.Floor(v + 0.5)) }
 
-	for x := int(math.Ceil(sh.cx - sh.rx)); float64(x) <= sh.cx+sh.rx; x++ {
+	for x := max(int(math.Ceil(sh.cx-sh.rx)), within.x0); float64(x) <= sh.cx+sh.rx && x < within.x1; x++ {
 		dx := float64(x) - sh.cx
 		off := sh.ry * math.Sqrt(max(0, 1-dx*dx/(sh.rx*sh.rx)))
 
@@ -707,7 +709,7 @@ func (p *painter) thinArc(g *gc, sh arcShape) {
 		}
 	}
 
-	for y := int(math.Ceil(sh.cy - sh.ry)); float64(y) <= sh.cy+sh.ry; y++ {
+	for y := max(int(math.Ceil(sh.cy-sh.ry)), within.y0); float64(y) <= sh.cy+sh.ry && y < within.y1; y++ {
 		dy := float64(y) - sh.cy
 		off := sh.rx * math.Sqrt(max(0, 1-dy*dy/(sh.ry*sh.ry)))
 
@@ -715,6 +717,12 @@ func (p *painter) thinArc(g *gc, sh arcShape) {
 			put(low(sh.cx-off), y)
 			put(high(sh.cx+off), y)
 		}
+	}
+
+	slices.SortFunc(points, func(a, b [2]int) int { return cmp.Or(cmp.Compare(a[1], b[1]), cmp.Compare(a[0], b[0])) })
+
+	for _, at := range slices.Compact(points) {
+		p.point(at[0], at[1])
 	}
 }
 

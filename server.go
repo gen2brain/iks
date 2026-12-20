@@ -22,6 +22,11 @@ const (
 	maxWindows = 1 << 16
 	maxNesting = 256
 
+	maxProperties       = 256 << 20
+	maxDeviceProperty   = 1 << 20
+	maxDeviceProperties = 256
+	maxHides            = 1024
+
 	rootID     proto.Window   = 0x101
 	colormapID proto.Colormap = 0x102
 	visualID   proto.Visualid = 0x21
@@ -81,6 +86,9 @@ type Server struct {
 	stale       bool
 	windows     int
 	bell        chan struct{}
+	arriving    map[net.Conn]struct{}
+	ended       bool
+	propBytes   int64
 	xiProps     [2][]*property
 	rr          randr
 	focus       focus
@@ -201,6 +209,37 @@ func (s *Server) Close() {
 			c.conn.Close()
 		}
 	}
+
+	for conn := range s.arriving {
+		conn.Close()
+	}
+
+	if !s.ended {
+		s.ended = true
+		close(s.updates)
+	}
+}
+
+func (s *Server) arrive(conn net.Conn, coming bool) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if !coming {
+		delete(s.arriving, conn)
+		return true
+	}
+
+	if s.closed {
+		return false
+	}
+
+	if s.arriving == nil {
+		s.arriving = map[net.Conn]struct{}{}
+	}
+
+	s.arriving[conn] = struct{}{}
+
+	return true
 }
 
 func (s *Server) ticks() uint64 {
@@ -234,7 +273,13 @@ func pad(n int) int { return (n + 3) &^ 3 }
 func (s *Server) Serve(conn net.Conn) error {
 	defer conn.Close()
 
+	if !s.arrive(conn, true) {
+		return ErrClosed
+	}
+
 	c, err := s.accept(conn)
+	s.arrive(conn, false)
+
 	if err != nil {
 		return err
 	}
@@ -246,6 +291,16 @@ func (s *Server) Serve(conn net.Conn) error {
 	s.mu.Lock()
 	fault := s.try("the disconnect", func() { s.remove(c) })
 	s.mu.Unlock()
+
+	if fault != nil {
+		s.mu.Lock()
+
+		if slot := c.base >> idShift; s.clients[slot] == c && !c.retained {
+			fault = errors.Join(fault, s.try("the cleanup", func() { s.release(c) }))
+		}
+
+		s.mu.Unlock()
+	}
 
 	s.faulted(fault)
 

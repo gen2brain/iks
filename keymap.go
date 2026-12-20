@@ -579,6 +579,8 @@ func (c *client) GetMotionEvents(q *proto.GetMotionEventsRequest) (*proto.GetMot
 		return nil, err
 	}
 
+	c.s.in.hint = nil
+
 	return &proto.GetMotionEventsReply{}, nil
 }
 

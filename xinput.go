@@ -851,6 +851,16 @@ func (c *client) InputXIChangeProperty(q *proto.InputXIChangePropertyRequest) er
 	}
 
 	i := slices.IndexFunc(*props, func(p *property) bool { return p.name == q.Property })
+
+	held := len(data)
+	if i >= 0 && q.Mode != proto.PropModeReplace {
+		held += len((*props)[i].data)
+	}
+
+	if held > maxDeviceProperty || i < 0 && len(*props) >= maxDeviceProperties {
+		return bad(proto.BadAlloc, 0)
+	}
+
 	if i < 0 {
 		*props = append(*props, &property{name: q.Property, typ: q.Type, format: q.Format, data: data})
 		s.xiPropertyNotify(q.Deviceid, q.Property, proto.InputPropertyFlagCreated)

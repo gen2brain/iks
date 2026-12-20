@@ -100,6 +100,10 @@ func bitmapRegion(p *pixmap) (region, error) {
 func (s *Server) setGC(g *gc, q *proto.ChangeGCRequest) error {
 	mask := q.ValueMask
 
+	if mask&^(proto.GCArcMode<<1-1) != 0 {
+		return bad(proto.BadValue, mask)
+	}
+
 	limit := func(bit uint32, value, top uint32) error {
 		if mask&bit != 0 && value > top {
 			return bad(proto.BadValue, value)

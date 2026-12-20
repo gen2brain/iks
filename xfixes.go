@@ -546,6 +546,10 @@ func (c *client) XFixesHideCursor(q *proto.XFixesHideCursorRequest) error {
 		return err
 	}
 
+	if len(c.s.hides) >= maxHides {
+		return bad(proto.BadAlloc, 0)
+	}
+
 	c.s.hides = append(c.s.hides, c)
 	c.s.signal()
 

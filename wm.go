@@ -385,6 +385,7 @@ func (m *wm) shape(f *frame) {
 
 func (m *wm) apply(f *frame, g rect) {
 	l, t, r, b := f.extents()
+	g.x1, g.y1 = max(1, min(g.x1, 0xffff-l-r)), max(1, min(g.y1, 0xffff-t-b))
 	same := int(f.client.width) == g.x1 && int(f.client.height) == g.y1
 
 	m.c.ConfigureWindow(&proto.ConfigureWindowRequest{
@@ -612,8 +613,11 @@ func (m *wm) unmanage(f *frame, keep bool) {
 		l, t, _, _ := f.extents()
 		w.shapeSelects = slices.DeleteFunc(w.shapeSelects, func(o *client) bool { return o == m.c })
 		s.selectInput(m.c, w, 0)
-		m.c.ConfigureWindow(&proto.ConfigureWindowRequest{Window: w.id, ValueMask: proto.ConfigWindowBorderWidth, BorderWidth: uint32(f.border)})
-		m.c.ReparentWindow(&proto.ReparentWindowRequest{Window: w.id, Parent: rootID, X: f.win.x + int16(l), Y: f.win.y + int16(t)})
+
+		if w.parent == f.win {
+			m.c.ConfigureWindow(&proto.ConfigureWindowRequest{Window: w.id, ValueMask: proto.ConfigWindowBorderWidth, BorderWidth: uint32(f.border)})
+			m.c.ReparentWindow(&proto.ReparentWindowRequest{Window: w.id, Parent: rootID, X: f.win.x + int16(l), Y: f.win.y + int16(t)})
+		}
 
 		if w.mapped {
 			s.deleteProperty(w, m.atom("_NET_FRAME_EXTENTS"))
@@ -1039,6 +1043,10 @@ func (m *wm) handle(ev proto.Event) {
 		m.configure(ev)
 	case *proto.UnmapNotifyEvent:
 		if f := m.clients[ev.Window]; f != nil && ev.Event == f.win.id && !f.client.mapped {
+			m.unmanage(f, true)
+		}
+	case *proto.ReparentNotifyEvent:
+		if f := m.clients[ev.Window]; f != nil && ev.Event == f.win.id && f.client.parent != f.win {
 			m.unmanage(f, true)
 		}
 	case *proto.DestroyNotifyEvent:

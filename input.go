@@ -201,17 +201,20 @@ func (in input) filter() uint32 {
 	return proto.EventMaskKeyRelease
 }
 
-func (s *Server) report(c *client, mask uint32, in input, w *window) {
-	if in.kind == inputMotion && mask&proto.EventMaskPointerMotionHint != 0 {
+func (s *Server) report(c *client, mask uint32, in input, w *window) bool {
+	hinted := in.kind == inputMotion && mask&proto.EventMaskPointerMotionHint != 0
+
+	if hinted {
 		if s.in.hint == w {
-			return
+			return false
 		}
 
-		s.in.hint = w
 		in.detail = proto.MotionHint
 	}
 
 	c.send(s.deviceEvent(in.kind, in, w))
+
+	return hinted
 }
 
 func (s *Server) propagate(in input, from, stop *window, only *client) (*window, *client, bool) {
@@ -236,7 +239,7 @@ func (s *Server) propagate(in input, from, stop *window, only *client) (*window,
 			break
 		}
 
-		selected := false
+		selected, hinted := false, false
 
 		for _, sel := range w.selects {
 			if sel.mask&filter == 0 {
@@ -246,9 +249,13 @@ func (s *Server) propagate(in input, from, stop *window, only *client) (*window,
 			selected = true
 
 			if only == nil || sel.c == only {
-				s.report(sel.c, sel.mask, in, w)
+				hinted = s.report(sel.c, sel.mask, in, w) || hinted
 				to = sel.c
 			}
+		}
+
+		if hinted {
+			s.in.hint = w
 		}
 
 		if to != nil {
@@ -339,7 +346,9 @@ func (s *Server) deliver(in input) (*window, *client, bool) {
 			g.c.send(s.xiEvent(in, g.window))
 		}
 	case in.kind == inputKey || g.mask&in.filter() != 0:
-		s.report(g.c, g.mask, in, g.window)
+		if s.report(g.c, g.mask, in, g.window) {
+			s.in.hint = g.window
+		}
 	}
 
 	return nil, nil, false
@@ -1244,7 +1253,9 @@ func (s *Server) removePassive(c *client, w *window, isKey bool, detail uint8, m
 		}
 
 		if (details || o.detail == proto.GrabAny) && (mods || o.modifiers == proto.ModMaskAny) {
-			o.except = append(o.except, grabException{detail, modifiers})
+			if except := (grabException{detail, modifiers}); !slices.Contains(o.except, except) {
+				o.except = append(o.except, except)
+			}
 		}
 
 		return false
