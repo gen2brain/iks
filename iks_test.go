@@ -1624,6 +1624,44 @@ func TestFonts(t *testing.T) {
 		t.Fatalf("fixed: %+v", info)
 	}
 
+	for pattern, want := range map[string]string{
+		"-*-helvetica-medium-r-*-*-*-120-*-*-*-*-*-*": "-adobe-helvetica-medium-r-normal--12-120-75-75-p-67-iso8859-1",
+		"-*-courier-bold-o-normal--*-140-*-*-*-*-*-1": "-adobe-courier-bold-o-normal--14-140-75-75-m-90-iso8859-1",
+		"-adobe-symbol-*-*-*-*-*-120-*-*-*-*-*-*":     "-adobe-symbol-medium-r-normal--12-120-75-75-p-74-adobe-fontspecific",
+		"8x13BOLD": "8x13bold",
+		"variable": "variable",
+	} {
+		c.reply(&proto.ListFontsRequest{MaxNames: 1, Pattern: pattern}, &list)
+		if len(list.Names) != 1 || list.Names[0].Name != want {
+			t.Fatalf("%s: %+v", pattern, list.Names)
+		}
+	}
+
+	c.reply(&proto.ListFontsRequest{MaxNames: 1, Pattern: "8x13b"}, &list)
+	if len(list.Names) != 0 {
+		t.Fatalf("8x13b: %+v", list.Names)
+	}
+
+	for _, f := range fontFiles {
+		id := proto.Font(c.id())
+		c.ok(&proto.OpenFontRequest{Fid: id, Name: f.name})
+		c.reply(&proto.QueryFontRequest{Font: proto.Fontable(id)}, &info)
+
+		if info.FontAscent <= 0 || info.MaxBounds.CharacterWidth <= 0 || len(info.CharInfos) == 0 {
+			t.Fatalf("%s: ascent %d, width %d, %d characters", f.name, info.FontAscent, info.MaxBounds.CharacterWidth, len(info.CharInfos))
+		}
+
+		c.ok(&proto.CloseFontRequest{Font: id})
+	}
+
+	variable := proto.Font(c.id())
+	c.ok(&proto.OpenFontRequest{Fid: variable, Name: "variable"})
+	c.reply(&proto.QueryFontRequest{Font: proto.Fontable(variable)}, &info)
+
+	if info.CharInfos['i'].CharacterWidth >= info.CharInfos['W'].CharacterWidth || info.MinBounds.CharacterWidth == info.MaxBounds.CharacterWidth {
+		t.Fatalf("variable is not proportional: i %d, W %d", info.CharInfos['i'].CharacterWidth, info.CharInfos['W'].CharacterWidth)
+	}
+
 	wide := proto.Font(c.id())
 	c.ok(&proto.OpenFontRequest{Fid: wide, Name: "-misc-fixed-medium-r-normal--20-200-75-75-c-100-iso10646-1"})
 

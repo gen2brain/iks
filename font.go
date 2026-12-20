@@ -210,11 +210,19 @@ func (s *Server) fontNames() []fontName {
 	add("fixed", "6x13", 0xff)
 	add("cursor", "cursor", 0xff)
 
+	add("variable", "helvB12", 0xff)
+
 	for _, f := range fontFiles {
-		base := strings.TrimSuffix(f.name, unicodeSuffix)
-		add(base+latinSuffix, f.file, 0xff)
-		add(base+unicodeSuffix, f.file, 0xffff)
-		add(strings.ToLower(f.file), f.file, 0xff)
+		if base, wide := strings.CutSuffix(f.name, unicodeSuffix); wide {
+			add(base+latinSuffix, f.file, 0xff)
+			add(base+unicodeSuffix, f.file, 0xffff)
+		} else {
+			add(f.name, f.file, 0xff)
+		}
+
+		if f.alias != "" {
+			add(f.alias, f.file, 0xff)
+		}
 	}
 
 	return s.fontList
