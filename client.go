@@ -28,6 +28,8 @@ type client struct {
 	done          chan struct{}
 	gone          bool
 	retained      bool
+	await         *syncAwait
+	priority      int32
 	closeDown     uint8
 	saveSet       []saved
 	fixesVersion  uint32
@@ -186,7 +188,7 @@ func (c *client) read() error {
 		s := c.s
 		s.mu.Lock()
 
-		for s.grabber != nil && s.grabber != c && !c.gone {
+		for (s.grabber != nil && s.grabber != c || c.await != nil) && !c.gone {
 			s.grab.Wait()
 		}
 

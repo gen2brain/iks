@@ -1027,6 +1027,7 @@ func (s *Server) enqueue(in input) {
 func (s *Server) inject(in input) {
 	s.locked("input", func() {
 		if !s.closed {
+			s.syncInput()
 			s.enqueue(in)
 			s.settle()
 			s.refreshCursor()

@@ -576,6 +576,12 @@ func (s *Server) drop(id uint32) {
 		s.freePicture(r)
 	case *glyphSet:
 		s.unrefGlyphs(r)
+	case *syncCounter:
+		s.destroyCounter(r)
+	case *syncAlarm:
+		s.destroyAlarm(r)
+	case *syncFence:
+		s.destroyFence(r)
 	}
 
 	delete(s.res, id)

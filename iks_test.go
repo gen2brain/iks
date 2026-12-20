@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"image"
 	"io"
+	"math"
 	"math/rand/v2"
 	"net"
 	"reflect"
@@ -252,7 +253,7 @@ func newEvent(p []byte) proto.Event {
 		return proto.NewXkbSubEvent(p[1])
 	}
 
-	for _, f := range []func(uint8) proto.Event{proto.NewEvent, proto.NewShapeEvent, proto.NewXFixesEvent, proto.NewRandREvent} {
+	for _, f := range []func(uint8) proto.Event{proto.NewEvent, proto.NewShapeEvent, proto.NewXFixesEvent, proto.NewRandREvent, proto.NewSyncEvent} {
 		if ev := f(code); ev != nil {
 			return ev
 		}
@@ -3773,6 +3774,242 @@ func TestRandR(t *testing.T) {
 	if x, y := s.Pointer(); x != 199 || y != 99 {
 		t.Fatalf("pointer at %d,%d", x, y)
 	}
+}
+
+func TestSync(t *testing.T) {
+	s := New(Config{Width: 100, Height: 100})
+	c := dial(t, s, binary.LittleEndian, nil)
+	d := dial(t, s, binary.BigEndian, nil)
+	root := c.setup.Roots[0].Root
+
+	wide := func(v int64) proto.SyncInt64 { return proto.SyncInt64{Hi: int32(v >> 32), Lo: uint32(v)} }
+
+	waiting := func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+
+		for _, o := range s.clients {
+			if o != nil && o.await != nil {
+				return true
+			}
+		}
+
+		return false
+	}
+
+	blocked := func(what string) {
+		t.Helper()
+
+		for range 200 {
+			if waiting() {
+				return
+			}
+
+			time.Sleep(time.Millisecond)
+		}
+
+		t.Fatalf("%s: the client is not waiting", what)
+	}
+
+	var ext proto.QueryExtensionReply
+
+	c.reply(&proto.QueryExtensionRequest{Name: proto.SyncName}, &ext)
+
+	if !ext.Present || ext.MajorOpcode != proto.SyncMajorOpcode || ext.FirstEvent != proto.SyncFirstEvent || ext.FirstError != proto.SyncFirstError {
+		t.Fatalf("extension %+v", ext)
+	}
+
+	var version proto.SyncInitializeReply
+
+	c.reply(&proto.SyncInitializeRequest{DesiredMajorVersion: 3, DesiredMinorVersion: 1}, &version)
+
+	if version.MajorVersion != 3 || version.MinorVersion != 1 {
+		t.Fatalf("version %+v", version)
+	}
+
+	var system proto.SyncListSystemCountersReply
+
+	c.reply(&proto.SyncListSystemCountersRequest{}, &system)
+
+	if len(system.Counters) != 2 || system.Counters[0].Name != "SERVERTIME" || system.Counters[1].Name != "IDLETIME" {
+		t.Fatalf("system counters %+v", system.Counters)
+	}
+
+	serverTime, idleTime := system.Counters[0].Counter, system.Counters[1].Counter
+
+	c.fail(&proto.SyncSetCounterRequest{Counter: serverTime}, proto.BadAccess)
+	c.fail(&proto.SyncDestroyCounterRequest{Counter: idleTime}, proto.BadAccess)
+
+	value := func(id proto.SyncCounter) int64 {
+		t.Helper()
+
+		var reply proto.SyncQueryCounterReply
+
+		c.reply(&proto.SyncQueryCounterRequest{Counter: id}, &reply)
+
+		return int64(reply.CounterValue.Hi)<<32 | int64(reply.CounterValue.Lo)
+	}
+
+	counter := proto.SyncCounter(c.id())
+	c.ok(&proto.SyncCreateCounterRequest{Id: counter, InitialValue: wide(5)})
+	c.fail(&proto.SyncCreateCounterRequest{Id: counter}, proto.BadIDChoice)
+	c.fail(&proto.SyncQueryCounterRequest{Counter: proto.SyncCounter(root)}, proto.SyncBadCounter)
+	c.ok(&proto.SyncChangeCounterRequest{Counter: counter, Amount: wide(3)})
+	c.fail(&proto.SyncChangeCounterRequest{Counter: counter, Amount: wide(math.MaxInt64)}, proto.BadValue)
+
+	if v := value(counter); v != 8 {
+		t.Fatalf("counter %d", v)
+	}
+
+	all := uint32(proto.SyncCACounter | proto.SyncCAValue | proto.SyncCATestType | proto.SyncCADelta)
+
+	alarm := proto.SyncAlarm(c.id())
+	c.fail(&proto.SyncCreateAlarmRequest{Id: alarm, ValueMask: all, Counter: counter, Value: wide(10), TestType: proto.SyncTESTTYPEPositiveComparison, Delta: wide(-1)}, proto.BadMatch)
+	c.fail(&proto.SyncCreateAlarmRequest{Id: alarm, ValueMask: proto.SyncCAValueType | proto.SyncCAValue, ValueType: proto.SyncVALUETYPERelative}, proto.BadMatch)
+	c.ok(&proto.SyncCreateAlarmRequest{Id: alarm, ValueMask: all, Counter: counter, Value: wide(10), TestType: proto.SyncTESTTYPEPositiveComparison, Delta: wide(5)})
+	c.quiet()
+
+	d.ok(&proto.SyncChangeAlarmRequest{Id: alarm, ValueMask: proto.SyncCAEvents, Events: 1})
+
+	c.ok(&proto.SyncSetCounterRequest{Counter: counter, Value: wide(22)})
+
+	fired := &proto.SyncAlarmNotifyEvent{Alarm: alarm, CounterValue: wide(22), AlarmValue: wide(10), State: proto.SyncALARMSTATEActive}
+	c.input(fired)
+	d.input(fired)
+
+	var query proto.SyncQueryAlarmReply
+
+	c.reply(&proto.SyncQueryAlarmRequest{Alarm: alarm}, &query)
+
+	if query.Trigger.Counter != counter || query.Trigger.WaitValue != wide(25) || query.Delta != wide(5) || !query.Events || query.State != proto.SyncALARMSTATEActive {
+		t.Fatalf("alarm %+v", query)
+	}
+
+	c.ok(&proto.SyncChangeAlarmRequest{Id: alarm, ValueMask: proto.SyncCADelta | proto.SyncCAValue, Value: wide(22)})
+	c.input(&proto.SyncAlarmNotifyEvent{Alarm: alarm, CounterValue: wide(22), AlarmValue: wide(22), State: proto.SyncALARMSTATEInactive})
+	d.input(&proto.SyncAlarmNotifyEvent{Alarm: alarm, CounterValue: wide(22), AlarmValue: wide(22), State: proto.SyncALARMSTATEInactive})
+	c.ok(&proto.SyncSetCounterRequest{Counter: counter, Value: wide(30)})
+	c.quiet()
+
+	c.ok(&proto.SyncChangeAlarmRequest{Id: alarm, ValueMask: proto.SyncCATestType | proto.SyncCAValue, Value: wide(40), TestType: proto.SyncTESTTYPEPositiveTransition})
+	c.ok(&proto.SyncSetCounterRequest{Counter: counter, Value: wide(40)})
+	c.input(&proto.SyncAlarmNotifyEvent{Alarm: alarm, CounterValue: wide(40), AlarmValue: wide(40), State: proto.SyncALARMSTATEActive})
+	d.input(&proto.SyncAlarmNotifyEvent{Alarm: alarm, CounterValue: wide(40), AlarmValue: wide(40), State: proto.SyncALARMSTATEActive})
+	c.ok(&proto.SyncSetCounterRequest{Counter: counter, Value: wide(41)})
+	c.quiet()
+
+	d.fail(&proto.SyncAwaitRequest{}, proto.BadValue)
+	d.fail(&proto.SyncAwaitRequest{WaitList: []proto.SyncWaitcondition{{}}}, proto.SyncBadCounter)
+
+	d.send(&proto.SyncAwaitRequest{WaitList: []proto.SyncWaitcondition{
+		{Trigger: proto.SyncTrigger{Counter: counter, WaitValue: wide(50), TestType: proto.SyncTESTTYPEPositiveComparison}, EventThreshold: wide(10)},
+		{Trigger: proto.SyncTrigger{Counter: counter, WaitType: proto.SyncVALUETYPERelative, WaitValue: wide(4), TestType: proto.SyncTESTTYPEPositiveComparison}},
+	}})
+	blocked("Await")
+
+	c.ok(&proto.SyncSetCounterRequest{Counter: counter, Value: wide(44)})
+
+	if !waiting() {
+		t.Fatal("Await ended below both test values")
+	}
+
+	c.ok(&proto.SyncSetCounterRequest{Counter: counter, Value: wide(51)})
+	d.input(&proto.SyncCounterNotifyEvent{Counter: counter, WaitValue: wide(45), CounterValue: wide(51)})
+	d.quiet()
+
+	d.send(&proto.SyncAwaitRequest{WaitList: []proto.SyncWaitcondition{
+		{Trigger: proto.SyncTrigger{Counter: counter, WaitValue: wide(100), TestType: proto.SyncTESTTYPEPositiveComparison}},
+	}})
+	blocked("Await before the counter is destroyed")
+
+	c.ok(&proto.SyncDestroyCounterRequest{Counter: counter})
+	d.input(&proto.SyncAlarmNotifyEvent{Alarm: alarm, CounterValue: wide(51), AlarmValue: wide(40), State: proto.SyncALARMSTATEInactive})
+	d.input(&proto.SyncCounterNotifyEvent{Counter: counter, WaitValue: wide(100), CounterValue: wide(51), Destroyed: true})
+	c.input(&proto.SyncAlarmNotifyEvent{Alarm: alarm, CounterValue: wide(51), AlarmValue: wide(40), State: proto.SyncALARMSTATEInactive})
+	c.ok(&proto.SyncDestroyAlarmRequest{Alarm: alarm})
+	c.input(&proto.SyncAlarmNotifyEvent{Alarm: alarm, AlarmValue: wide(40), State: proto.SyncALARMSTATEDestroyed})
+	d.input(&proto.SyncAlarmNotifyEvent{Alarm: alarm, AlarmValue: wide(40), State: proto.SyncALARMSTATEDestroyed})
+	c.fail(&proto.SyncQueryAlarmRequest{Alarm: alarm}, proto.SyncBadAlarm)
+
+	before := value(serverTime)
+
+	timed := proto.SyncAlarm(c.id())
+	c.ok(&proto.SyncCreateAlarmRequest{
+		Id: timed, ValueMask: all | proto.SyncCAValueType, Counter: serverTime, ValueType: proto.SyncVALUETYPERelative, Value: wide(30),
+		TestType: proto.SyncTESTTYPEPositiveComparison,
+	})
+	c.quiet()
+	time.Sleep(120 * time.Millisecond)
+
+	if len(c.events) != 0 {
+		t.Fatal("an event arrived unread")
+	}
+
+	c.sync()
+
+	if len(c.events) != 1 {
+		t.Fatalf("%d events from the SERVERTIME alarm", len(c.events))
+	}
+
+	tick := &proto.SyncAlarmNotifyEvent{}
+	tick.Decode(proto.NewReader(c.order, c.events[0]))
+	c.events = nil
+
+	at := int64(tick.AlarmValue.Hi)<<32 | int64(tick.AlarmValue.Lo)
+	if now := int64(tick.CounterValue.Hi)<<32 | int64(tick.CounterValue.Lo); tick.Alarm != timed || tick.State != proto.SyncALARMSTATEInactive || at < before+30 || now < at {
+		t.Fatalf("SERVERTIME alarm %+v, armed at %d", tick, before)
+	}
+
+	c.ok(&proto.SyncDestroyAlarmRequest{Alarm: timed})
+	c.events = nil
+
+	idle := proto.SyncAlarm(c.id())
+	c.ok(&proto.SyncCreateAlarmRequest{Id: idle, ValueMask: all, Counter: idleTime, Value: wide(5), TestType: proto.SyncTESTTYPENegativeTransition})
+	time.Sleep(30 * time.Millisecond)
+	c.quiet()
+	s.Motion(3, 3)
+	c.input(&proto.SyncAlarmNotifyEvent{Alarm: idle, AlarmValue: wide(5), State: proto.SyncALARMSTATEActive})
+
+	if v := value(idleTime); v > 25 {
+		t.Fatalf("idle for %d ms right after input", v)
+	}
+
+	fence := proto.SyncFence(c.id())
+	c.fail(&proto.SyncCreateFenceRequest{Drawable: proto.Drawable(fence), Fence: fence}, proto.BadDrawable)
+	c.ok(&proto.SyncCreateFenceRequest{Drawable: proto.Drawable(root), Fence: fence})
+	c.fail(&proto.SyncResetFenceRequest{Fence: fence}, proto.BadMatch)
+	d.fail(&proto.SyncAwaitFenceRequest{FenceList: []proto.SyncFence{proto.SyncFence(root)}}, proto.SyncBadFence)
+
+	d.send(&proto.SyncAwaitFenceRequest{FenceList: []proto.SyncFence{fence}})
+	blocked("AwaitFence")
+
+	c.ok(&proto.SyncTriggerFenceRequest{Fence: fence})
+
+	var triggered proto.SyncQueryFenceReply
+
+	d.reply(&proto.SyncQueryFenceRequest{Fence: fence}, &triggered)
+
+	if !triggered.Triggered || waiting() {
+		t.Fatalf("fence %+v, waiting %v", triggered, waiting())
+	}
+
+	d.ok(&proto.SyncAwaitFenceRequest{FenceList: []proto.SyncFence{fence}})
+	c.ok(&proto.SyncResetFenceRequest{Fence: fence})
+
+	var priority proto.SyncGetPriorityReply
+
+	c.ok(&proto.SyncSetPriorityRequest{Id: uint32(fence), Priority: -3})
+	c.reply(&proto.SyncGetPriorityRequest{}, &priority)
+
+	if priority.Priority != -3 {
+		t.Fatalf("priority %d", priority.Priority)
+	}
+
+	d.send(&proto.SyncAwaitFenceRequest{FenceList: []proto.SyncFence{fence}})
+	blocked("AwaitFence before the owner leaves")
+	c.conn.Close()
+
+	d.fail(&proto.SyncQueryFenceRequest{Fence: fence}, proto.SyncBadFence)
 }
 
 func TestClipboard(t *testing.T) {

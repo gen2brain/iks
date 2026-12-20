@@ -90,6 +90,7 @@ type Server struct {
 	arriving    map[net.Conn]struct{}
 	ended       bool
 	propBytes   int64
+	sync        syncState
 	work        int64
 	xiProps     [2][]*property
 	rr          randr
@@ -164,6 +165,7 @@ func New(cfg Config) *Server {
 	s.rr.primary = outputID
 	s.dirty = true
 	s.res[uint32(rootID)] = s.root
+	s.startSync()
 	s.res[uint32(colormapID)] = &colormap{id: colormapID}
 	s.focus = focus{window: proto.Window(proto.InputFocusPointerRoot), revertTo: proto.InputFocusPointerRoot}
 	s.settle()
@@ -205,6 +207,10 @@ func (s *Server) Close() {
 	}
 
 	s.closed = true
+
+	if s.sync.timer != nil {
+		s.sync.timer.Stop()
+	}
 
 	for _, c := range s.clients {
 		if c != nil && !c.gone && c.conn != nil {
@@ -596,6 +602,7 @@ func (s *Server) remove(c *client) {
 	s.releaseGrabs(c)
 	s.xkbReset(c)
 	s.rrForget(c)
+	s.syncForget(c)
 	s.unselect(s.root, c)
 
 	if c.closeDown != proto.CloseDownDestroyAll {
