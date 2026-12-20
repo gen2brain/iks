@@ -23,14 +23,17 @@ type glyphRun struct {
 }
 
 type glyph struct {
-	info   proto.Charinfo
-	width  int
-	height int
-	bits   []bool
-	runs   []glyphRun
+	info    proto.Charinfo
+	width   int
+	height  int
+	bits    []bool
+	runs    []glyphRun
+	scanned bool
 }
 
 func (g *glyph) scan() {
+	g.scanned = true
+
 	for row := range g.height {
 		start := -1
 
@@ -185,8 +188,6 @@ func parseBDF(name string) (*face, error) {
 	}
 
 	for code, g := range fc.glyphs {
-		g.scan()
-
 		if fc.pages[code>>8] == nil {
 			fc.pages[code>>8] = new([256]*glyph)
 		}
@@ -548,6 +549,10 @@ func (p *painter) glyph(g *glyph, x, y int) {
 	var walls []int
 
 	row := -1
+
+	if !g.scanned {
+		g.scan()
+	}
 
 	for _, r := range g.runs {
 		if r.y != row {
