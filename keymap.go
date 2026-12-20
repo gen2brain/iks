@@ -22,6 +22,9 @@ type keyboard struct {
 	locked, latched           uint8
 	lockedGroup, latchedGroup uint8
 	xkb                       proto.XkbGetControlsReply
+
+	symDown map[proto.Keysym]uint8
+	spare   []uint8
 }
 
 type pointerControl struct {
@@ -75,6 +78,169 @@ func newKeyboard() keyboard {
 	}
 
 	return kb
+}
+
+func (kb *keyboard) pressed(code uint8) bool {
+	return kb.down[code/8]&(1<<(code%8)) != 0
+}
+
+func (kb *keyboard) shiftFor(typ uint8, level int, state uint16) bool {
+	up := level == 1
+
+	switch typ {
+	case xkbTypeAlpha:
+		return up != (state&proto.ModMaskLock != 0)
+	case xkbTypeKeypad:
+		_, _, vmods := kb.modmap()
+		return up != (state&uint16(vmods[xkbNumLock]) != 0)
+	}
+
+	return up
+}
+
+func (kb *keyboard) find(sym proto.Keysym, state uint16) (code uint8, shift, found bool) {
+	held := state&proto.ModMaskShift != 0
+
+	for c := minKeycode; c <= maxKeycode; c++ {
+		key := kb.xkbKey(c)
+		if key.groups == 0 {
+			continue
+		}
+
+		g := min(int(kb.effectiveGroup()), key.groups-1)
+
+		for level, v := range key.syms[g*key.width:][:key.width] {
+			if v != sym {
+				continue
+			}
+
+			want := held
+			if key.types[g] != xkbTypeOne {
+				want = kb.shiftFor(key.types[g], level, state)
+			}
+
+			if want == held {
+				return uint8(c), want, true
+			}
+
+			if !found {
+				code, shift, found = uint8(c), want, true
+			}
+		}
+	}
+
+	return code, shift, found
+}
+
+func (s *Server) spareKey(sym proto.Keysym) (uint8, bool) {
+	kb := &s.keys
+	code := 0
+
+	for c := maxKeycode; c >= minKeycode && code == 0; c-- {
+		if !slices.ContainsFunc(kb.row(c), func(v proto.Keysym) bool { return v != 0 }) && !kb.isModifier(uint8(c)) && !kb.pressed(uint8(c)) {
+			code = c
+		}
+	}
+
+	if code == 0 {
+		i := slices.IndexFunc(kb.spare, func(c uint8) bool { return !kb.pressed(c) })
+		if i < 0 {
+			return 0, false
+		}
+
+		code = int(kb.spare[i])
+		kb.spare = slices.Delete(kb.spare, i, i+1)
+	}
+
+	row := kb.row(code)
+	clear(row)
+	row[0], row[1] = sym, sym
+	kb.spare = append(kb.spare, uint8(code))
+	s.mappingNotify(proto.MappingKeyboard, proto.Keycode(code), 1)
+
+	return uint8(code), true
+}
+
+func (s *Server) KeySym(sym uint32, down bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.closed || sym == 0 {
+		return
+	}
+
+	kb := &s.keys
+	key := func(code uint8, down bool) { s.enqueue(input{kind: inputKey, detail: code, down: down}) }
+
+	defer func() {
+		s.settle()
+		s.refreshCursor()
+	}()
+
+	code, held := kb.symDown[proto.Keysym(sym)]
+
+	if !down {
+		if held {
+			delete(kb.symDown, proto.Keysym(sym))
+			key(code, false)
+		}
+
+		return
+	}
+
+	if held {
+		key(code, true)
+		return
+	}
+
+	state := s.state()
+	code, shift, found := kb.find(proto.Keysym(sym), state)
+
+	var shifts []uint8
+
+	for _, c := range kb.modifiers[0] {
+		if kb.pressed(uint8(c)) {
+			shifts = append(shifts, uint8(c))
+		}
+	}
+
+	if found && shift && len(shifts) == 0 && len(kb.modifiers[0]) == 0 {
+		found = false
+	}
+
+	if !found {
+		if code, found = s.spareKey(proto.Keysym(sym)); !found {
+			return
+		}
+
+		shift = len(shifts) > 0
+	}
+
+	if kb.symDown == nil {
+		kb.symDown = map[proto.Keysym]uint8{}
+	}
+
+	kb.symDown[proto.Keysym(sym)] = code
+
+	switch {
+	case shift && len(shifts) == 0:
+		fake := uint8(kb.modifiers[0][0])
+		key(fake, true)
+		key(code, true)
+		key(fake, false)
+	case !shift && len(shifts) > 0:
+		for _, c := range shifts {
+			key(c, false)
+		}
+
+		key(code, true)
+
+		for _, c := range shifts {
+			key(c, true)
+		}
+	default:
+		key(code, true)
+	}
 }
 
 func (s *Server) mappingNotify(request uint8, first proto.Keycode, count uint8) {

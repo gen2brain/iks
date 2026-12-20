@@ -3754,3 +3754,105 @@ func TestClipboard(t *testing.T) {
 	s.Close()
 	s.Close()
 }
+
+func TestKeySym(t *testing.T) {
+	s := New(Config{Width: 100, Height: 100})
+	c := dial(t, s, binary.LittleEndian, nil)
+	root := c.setup.Roots[0].Root
+
+	w := c.window(root, 0, 0, 50, 50, proto.EventMaskKeyPress|proto.EventMaskKeyRelease)
+	c.ok(&proto.MapWindowRequest{Window: w})
+	c.ok(&proto.SetInputFocusRequest{Focus: w})
+	c.sync()
+
+	press := func(code proto.Keycode, state uint16) {
+		t.Helper()
+		c.input(&proto.KeyPressEvent{Detail: code, Root: root, Event: w, State: state, SameScreen: true})
+	}
+
+	release := func(code proto.Keycode, state uint16) {
+		t.Helper()
+		c.input(&proto.KeyReleaseEvent{Detail: code, Root: root, Event: w, State: state, SameScreen: true})
+	}
+
+	const shift, lock = proto.ModMaskShift, proto.ModMaskLock
+
+	s.KeySym('a', true)
+	press(38, 0)
+	s.KeySym('a', true)
+	press(38, 0)
+	s.KeySym('a', false)
+	release(38, 0)
+	s.KeySym('a', false)
+	c.quiet()
+
+	s.KeySym('A', true)
+	press(50, 0)
+	press(38, shift)
+	release(50, shift)
+	s.KeySym('A', false)
+	release(38, 0)
+
+	s.KeySym(0xffe1, true)
+	press(50, 0)
+	s.KeySym('!', true)
+	press(10, shift)
+	s.KeySym('!', false)
+	release(10, shift)
+	s.KeySym('1', true)
+	release(50, shift)
+	press(10, 0)
+	press(50, 0)
+	s.KeySym('1', false)
+	release(10, shift)
+	s.KeySym(0xff0d, true)
+	press(36, shift)
+	s.KeySym(0xff0d, false)
+	release(36, shift)
+	s.KeySym(0xffe1, false)
+	release(50, shift)
+
+	s.KeySym(0xffe5, true)
+	press(66, 0)
+	s.KeySym(0xffe5, false)
+	release(66, lock)
+	s.KeySym('A', true)
+	press(38, lock)
+	s.KeySym('A', false)
+	release(38, lock)
+	s.KeySym('a', true)
+	press(50, lock)
+	press(38, lock|shift)
+	release(50, lock|shift)
+	s.KeySym('a', false)
+	release(38, lock)
+	s.KeySym(0xffe5, true)
+	press(66, lock)
+	s.KeySym(0xffe5, false)
+	release(66, lock)
+
+	s.KeySym(0x1be, true)
+	c.input(&proto.MappingNotifyEvent{Request: proto.MappingKeyboard, FirstKeycode: 255, Count: 1})
+	press(255, 0)
+	s.KeySym(0x1be, false)
+	release(255, 0)
+
+	var mapping proto.GetKeyboardMappingReply
+
+	c.reply(&proto.GetKeyboardMappingRequest{FirstKeycode: 255, Count: 1}, &mapping)
+	if mapping.Keysyms[0] != 0x1be || mapping.Keysyms[1] != 0x1be {
+		t.Fatalf("spare key %v", mapping.Keysyms)
+	}
+
+	s.KeySym(0x1be, true)
+	press(255, 0)
+	s.KeySym(0x1be, false)
+	release(255, 0)
+
+	s.KeySym(0x1ae, true)
+	c.input(&proto.MappingNotifyEvent{Request: proto.MappingKeyboard, FirstKeycode: 254, Count: 1})
+	press(254, 0)
+	s.KeySym(0x1ae, false)
+	release(254, 0)
+	c.quiet()
+}
