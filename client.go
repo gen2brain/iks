@@ -161,6 +161,10 @@ func (c *client) read() error {
 			err = proto.Dispatch(c, opcode, data, r, c.w, uint16(c.seq))
 		}
 
+		if s.cfg.Trace != nil {
+			s.cfg.Trace(int(c.base>>idShift), requestName(opcode, data), err)
+		}
+
 		if err != nil {
 			e, ok := err.(*proto.Error)
 			if !ok {

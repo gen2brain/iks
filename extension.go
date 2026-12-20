@@ -1,6 +1,7 @@
 package iks
 
 import (
+	"fmt"
 	"slices"
 
 	"github.com/gen2brain/iks/internal/proto"
@@ -15,6 +16,30 @@ var extensions = []struct {
 	{"BIG-REQUESTS", opBigRequests, 0, 0},
 	{proto.XCMiscName, proto.XCMiscMajorOpcode, proto.XCMiscFirstEvent, proto.XCMiscFirstError},
 	{proto.ShapeName, proto.ShapeMajorOpcode, proto.ShapeFirstEvent, proto.ShapeFirstError},
+	{proto.RenderName, proto.RenderMajorOpcode, proto.RenderFirstEvent, proto.RenderFirstError},
+}
+
+func requestName(opcode, minor uint8) string {
+	name := ""
+
+	switch opcode {
+	case opBigRequests:
+		name = "BigReqEnable"
+	case proto.XCMiscMajorOpcode:
+		name = proto.XCMiscRequestName(minor)
+	case proto.ShapeMajorOpcode:
+		name = proto.ShapeRequestName(minor)
+	case proto.RenderMajorOpcode:
+		name = proto.RenderRequestName(minor)
+	default:
+		name = proto.RequestName(opcode)
+	}
+
+	if name == "" {
+		return fmt.Sprintf("request %d.%d", opcode, minor)
+	}
+
+	return name
 }
 
 const maxIDList = 1 << 16
@@ -41,12 +66,18 @@ func (c *client) extension(opcode, minor uint8, r *proto.Reader) error {
 		return proto.DispatchXCMisc(c, minor, r, c.w, uint16(c.seq))
 	case proto.ShapeMajorOpcode:
 		return proto.DispatchShape(c, minor, r, c.w, uint16(c.seq))
+	case proto.RenderMajorOpcode:
+		return proto.DispatchRender(c, minor, r, c.w, uint16(c.seq))
 	}
 
 	return bad(proto.BadRequest, 0)
 }
 
 func (c *client) QueryExtension(q *proto.QueryExtensionRequest) (*proto.QueryExtensionReply, error) {
+	if c.s.cfg.Trace != nil {
+		c.s.cfg.Trace(int(c.base>>idShift), "QueryExtension "+q.Name, nil)
+	}
+
 	for _, e := range extensions {
 		if e.name == q.Name {
 			return &proto.QueryExtensionReply{Present: true, MajorOpcode: e.opcode, FirstEvent: e.firstEvent, FirstError: e.firstError}, nil

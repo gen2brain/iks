@@ -509,7 +509,7 @@ func (c *client) CreatePixmap(q *proto.CreatePixmapRequest) error {
 		return bad(proto.BadValue, 0)
 	}
 
-	if q.Depth != 1 && q.Depth != s.root.depth {
+	if !slices.Contains(pixmapDepths, q.Depth) {
 		return bad(proto.BadValue, uint32(q.Depth))
 	}
 
@@ -519,7 +519,7 @@ func (c *client) CreatePixmap(q *proto.CreatePixmapRequest) error {
 	}
 
 	s.pixels += size
-	s.res[uint32(q.Pid)] = &pixmap{id: q.Pid, canvas: newCanvas(int(q.Width), int(q.Height), q.Depth)}
+	s.res[uint32(q.Pid)] = &pixmap{id: q.Pid, refs: 1, canvas: newCanvas(int(q.Width), int(q.Height), q.Depth)}
 
 	return nil
 }
@@ -534,9 +534,22 @@ func (c *client) FreePixmap(q *proto.FreePixmapRequest) error {
 	return nil
 }
 
-func (s *Server) drop(id uint32) {
-	if p, ok := s.res[id].(*pixmap); ok {
+var pixmapDepths = []uint8{1, 4, 8, 24, 32}
+
+func (s *Server) unref(p *pixmap) {
+	if p.refs--; p.refs == 0 {
 		s.pixels -= int64(len(p.pix))
+	}
+}
+
+func (s *Server) drop(id uint32) {
+	switch r := s.res[id].(type) {
+	case *pixmap:
+		s.unref(r)
+	case *picture:
+		s.freePicture(r)
+	case *glyphSet:
+		s.unrefGlyphs(r)
 	}
 
 	delete(s.res, id)

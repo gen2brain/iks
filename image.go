@@ -27,7 +27,11 @@ func (c *client) PutImage(q *proto.PutImageRequest) error {
 			return bad(proto.BadMatch, 0)
 		}
 
-		if depth != 1 {
+		switch depth {
+		case 1:
+		case 4, 8:
+			stride = (width + 3) &^ 3
+		default:
 			stride = width * 4
 		}
 	case proto.ImageFormatXYBitmap:
@@ -63,6 +67,15 @@ func (c *client) PutImage(q *proto.PutImageRequest) error {
 	for y := range rows {
 		sy := need.y0 - dy + y
 		out := buf[y*cols:][:cols]
+
+		if q.Format == proto.ImageFormatZPixmap && (depth == 4 || depth == 8) {
+			line := q.Data[sy*stride+need.x0-dx:]
+			for x := range out {
+				out[x] = uint32(line[x]) & mask
+			}
+
+			continue
+		}
 
 		if q.Format == proto.ImageFormatZPixmap && depth != 1 {
 			line := q.Data[sy*stride+(need.x0-dx)*4:]
@@ -145,6 +158,15 @@ func (c *client) GetImage(q *proto.GetImageRequest) (*proto.GetImageReply, error
 		for py := range height {
 			for px := range width {
 				reply.Data[py*stride+px/8] |= byte(at(px, py)) << (px % 8)
+			}
+		}
+	case q.Format == proto.ImageFormatZPixmap && (depth == 4 || depth == 8):
+		stride := pad(width)
+		reply.Data = make([]byte, stride*height)
+
+		for py := range height {
+			for px := range width {
+				reply.Data[py*stride+px] = byte(at(px, py))
 			}
 		}
 	case q.Format == proto.ImageFormatZPixmap:

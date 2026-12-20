@@ -115,6 +115,7 @@ func main() {
 	png := flag.String("shot", "", "PNG file written on SIGUSR1")
 	script := flag.String("control", "", "file or FIFO with input commands: motion X Y, button N 0|1, key CODE 0|1, sleep MS, shot FILE")
 	verbose := flag.Bool("v", false, "log connections")
+	trace := flag.Bool("trace", false, "log every request")
 	flag.Parse()
 
 	if *display >= 0 {
@@ -130,6 +131,16 @@ func main() {
 	ln, err := net.Listen("unix", *socket)
 	if err != nil {
 		log.Fatal(err)
+	}
+
+	if *trace {
+		cfg.Trace = func(client int, request string, err error) {
+			if err != nil {
+				log.Printf("%d %s: %v", client, request, err)
+			} else {
+				log.Printf("%d %s", client, request)
+			}
+		}
 	}
 
 	server := iks.New(cfg)

@@ -58,6 +58,7 @@ type window struct {
 	grabs        []*passiveGrab
 	shape        [3]*region
 	shapeSelects []*client
+	pictures     []*picture
 
 	ox, oy     int
 	vis        region
@@ -574,6 +575,12 @@ func (s *Server) destroyTree(w *window) {
 	}
 
 	s.forget(w)
+
+	for _, pic := range w.pictures {
+		delete(s.res, uint32(pic.id))
+	}
+
+	w.pictures = nil
 	w.parent.children = slices.DeleteFunc(w.parent.children, func(o *window) bool { return o == w })
 	w.dead, w.mapped = true, false
 	w.selects, w.props = nil, nil

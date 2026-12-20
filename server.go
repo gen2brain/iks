@@ -42,6 +42,7 @@ type Config struct {
 	DPI    int
 	Cookie []byte
 	Bell   func()
+	Trace  func(client int, request string, err error)
 }
 
 type Server struct {
@@ -320,7 +321,10 @@ func (s *Server) setup(c *client) *proto.Setup {
 		Vendor:                   "iks",
 		PixmapFormats: []proto.Format{
 			{Depth: 1, BitsPerPixel: 1, ScanlinePad: 32},
+			{Depth: 4, BitsPerPixel: 8, ScanlinePad: 32},
+			{Depth: 8, BitsPerPixel: 8, ScanlinePad: 32},
 			{Depth: 24, BitsPerPixel: 32, ScanlinePad: 32},
+			{Depth: 32, BitsPerPixel: 32, ScanlinePad: 32},
 		},
 		Roots: []proto.Screen{{
 			Root:                rootID,
@@ -348,6 +352,9 @@ func (s *Server) setup(c *client) *proto.Setup {
 					BlueMask:        0x0000ff,
 				}}},
 				{Depth: 1},
+				{Depth: 4},
+				{Depth: 8},
+				{Depth: 32},
 			},
 		}},
 	}

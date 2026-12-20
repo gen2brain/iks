@@ -1253,7 +1253,7 @@ func TestDrawing(t *testing.T) {
 
 	pm := proto.Drawable(c.id())
 	c.ok(&proto.CreatePixmapRequest{Depth: 24, Pid: proto.Pixmap(pm), Drawable: root, Width: 8, Height: 6})
-	c.fail(&proto.CreatePixmapRequest{Depth: 8, Pid: proto.Pixmap(c.id()), Drawable: root, Width: 8, Height: 6}, proto.BadValue)
+	c.fail(&proto.CreatePixmapRequest{Depth: 16, Pid: proto.Pixmap(c.id()), Drawable: root, Width: 8, Height: 6}, proto.BadValue)
 
 	g := c.gc(pm, proto.GCForeground, proto.CreateGCRequest{Foreground: 1})
 	clear := func() {
@@ -1898,8 +1898,8 @@ func TestReview(t *testing.T) {
 
 	c.fail(&proto.CreateCursorRequest{Cid: proto.Cursor(c.id()), Source: source, Mask: mask}, proto.BadMatch)
 	c.fail(&proto.CreateCursorRequest{Cid: proto.Cursor(c.id()), Source: proto.Pixmap(pm)}, proto.BadMatch)
-	c.fail(&proto.CreateCursorRequest{Cid: proto.Cursor(c.id()), Source: source, X: 8}, proto.BadMatch)
-	c.ok(&proto.CreateCursorRequest{Cid: proto.Cursor(c.id()), Source: source, X: 7, Y: 7})
+	c.fail(&proto.CreateCursorRequest{Cid: proto.Cursor(c.id()), Source: source, X: 9}, proto.BadMatch)
+	c.ok(&proto.CreateCursorRequest{Cid: proto.Cursor(c.id()), Source: source, X: 8, Y: 8})
 
 	var info proto.ListFontsWithInfoReply
 
@@ -2169,5 +2169,220 @@ func TestShape(t *testing.T) {
 
 	if p := c.answer(); p[0] != 0 || p[1] != proto.BadRequest || p[10] != proto.ShapeMajorOpcode || c.order.Uint16(p[8:]) != 99 {
 		t.Fatalf("unknown minor opcode: % x", p)
+	}
+}
+
+func TestRender(t *testing.T) {
+	s := New(Config{Width: 20, Height: 20})
+	c := dial(t, s, binary.BigEndian, nil)
+	root := proto.Drawable(c.setup.Roots[0].Root)
+	fx := func(v float64) proto.RenderFixed { return proto.RenderFixed(v * 65536) }
+
+	var ext proto.QueryExtensionReply
+
+	c.reply(&proto.QueryExtensionRequest{Name: "RENDER"}, &ext)
+	if !ext.Present || ext.MajorOpcode != proto.RenderMajorOpcode || ext.FirstError != proto.RenderFirstError {
+		t.Fatalf("extension %+v", ext)
+	}
+
+	var version proto.RenderQueryVersionReply
+
+	c.reply(&proto.RenderQueryVersionRequest{ClientMinorVersion: 11}, &version)
+	if version.MajorVersion != 0 || version.MinorVersion != 11 {
+		t.Fatalf("version %+v", version)
+	}
+
+	var formats proto.RenderQueryPictFormatsReply
+
+	c.reply(&proto.RenderQueryPictFormatsRequest{}, &formats)
+
+	format := map[uint8]proto.RenderPictformat{}
+	for _, f := range formats.Formats {
+		format[f.Depth] = f.Id
+	}
+
+	if len(format) != 5 || formats.Screens[0].Depths[0].Visuals[0].Format != format[24] || formats.Screens[0].Depths[0].Visuals[0].Visual != c.setup.Roots[0].RootVisual {
+		t.Fatalf("formats %+v", formats)
+	}
+
+	surface := func(depth uint8, width, height uint16) (proto.Drawable, proto.RenderPicture) {
+		pm, pic := proto.Pixmap(c.id()), proto.RenderPicture(c.id())
+		c.ok(&proto.CreatePixmapRequest{Depth: depth, Pid: pm, Drawable: root, Width: width, Height: height})
+		c.ok(&proto.RenderCreatePictureRequest{Pid: pic, Drawable: proto.Drawable(pm), Format: format[depth]})
+
+		return proto.Drawable(pm), pic
+	}
+
+	solid := func(color proto.RenderColor) proto.RenderPicture {
+		pic := proto.RenderPicture(c.id())
+		c.ok(&proto.RenderCreateSolidFillRequest{Picture: pic, Color: color})
+
+		return pic
+	}
+
+	alphas := func(d proto.Drawable, width, height uint16) []byte {
+		var reply proto.GetImageReply
+
+		c.reply(&proto.GetImageRequest{Format: proto.ImageFormatZPixmap, Drawable: d, Width: width, Height: height, PlaneMask: ^uint32(0)}, &reply)
+
+		var out []byte
+
+		for y := range int(height) {
+			out = append(out, reply.Data[y*pad(int(width)):][:width]...)
+		}
+
+		return out
+	}
+
+	check := func(what string, got, want []uint32) {
+		t.Helper()
+
+		if !slices.Equal(got, want) {
+			t.Fatalf("%s:\n got %08x\nwant %08x", what, got, want)
+		}
+	}
+
+	white := solid(proto.RenderColor{Red: 0xffff, Green: 0xffff, Blue: 0xffff, Alpha: 0xffff})
+	clear := proto.RenderColor{}
+
+	argb, argbPic := surface(32, 4, 2)
+	c.ok(&proto.RenderFillRectanglesRequest{Op: proto.RenderPictOpSrc, Dst: argbPic, Color: proto.RenderColor{Red: 0x8000, Alpha: 0x8000},
+		Rects: []proto.Rectangle{{X: 1, Width: 2, Height: 1}}})
+	check("fill", c.pixels(argb, 0, 0, 4, 2), []uint32{0, 0x80800000, 0x80800000, 0, 0, 0, 0, 0})
+
+	w := proto.Window(c.id())
+	c.ok(&proto.CreateWindowRequest{Wid: w, Parent: proto.Window(root), Width: 6, Height: 4, ValueMask: proto.CWBackPixel, BackgroundPixel: 0xffffff})
+	c.ok(&proto.MapWindowRequest{Window: w})
+
+	winPic := proto.RenderPicture(c.id())
+	c.fail(&proto.RenderCreatePictureRequest{Pid: winPic, Drawable: proto.Drawable(w), Format: format[32]}, proto.BadMatch)
+	c.fail(&proto.RenderCreatePictureRequest{Pid: winPic, Drawable: proto.Drawable(w), Format: 7}, proto.RenderBadPictFormat)
+	c.ok(&proto.RenderCreatePictureRequest{Pid: winPic, Drawable: proto.Drawable(w), Format: format[24]})
+	c.ok(&proto.RenderCompositeRequest{Op: proto.RenderPictOpOver, Src: argbPic, Dst: winPic, DstX: 1, DstY: 1, Width: 4, Height: 2})
+	check("over", c.pixels(root, 0, 0, 6, 3), []uint32{
+		0xffffff, 0xffffff, 0xffffff, 0xffffff, 0xffffff, 0xffffff,
+		0xffffff, 0xffffff, 0xff7f7f, 0xff7f7f, 0xffffff, 0xffffff,
+		0xffffff, 0xffffff, 0xffffff, 0xffffff, 0xffffff, 0xffffff,
+	})
+
+	c.fail(&proto.RenderCompositeRequest{Op: 14, Src: argbPic, Dst: winPic, Width: 1, Height: 1}, proto.RenderBadPictOp)
+	c.fail(&proto.RenderCompositeRequest{Op: proto.RenderPictOpOver, Src: 12345, Dst: winPic, Width: 1, Height: 1}, proto.RenderBadPicture)
+	c.fail(&proto.RenderCompositeRequest{Op: proto.RenderPictOpOver, Src: argbPic, Dst: white, Width: 1, Height: 1}, proto.BadMatch)
+
+	a8, a8Pic := surface(8, 4, 4)
+	c.ok(&proto.RenderTrapezoidsRequest{Op: proto.RenderPictOpSrc, Src: white, Dst: a8Pic, MaskFormat: format[8], Traps: []proto.RenderTrapezoid{{
+		Top: fx(1), Bottom: fx(2.5),
+		Left:  proto.RenderLinefix{P1: proto.RenderPointfix{X: fx(1.5), Y: fx(0)}, P2: proto.RenderPointfix{X: fx(1.5), Y: fx(4)}},
+		Right: proto.RenderLinefix{P1: proto.RenderPointfix{X: fx(3), Y: fx(0)}, P2: proto.RenderPointfix{X: fx(3), Y: fx(4)}},
+	}}})
+
+	if got, want := alphas(a8, 4, 4), []byte{0, 0, 0, 0, 0, 128, 255, 0, 0, 64, 128, 0, 0, 0, 0, 0}; !slices.Equal(got, want) {
+		t.Fatalf("trapezoid:\n got %v\nwant %v", got, want)
+	}
+
+	c.ok(&proto.RenderFillRectanglesRequest{Op: proto.RenderPictOpAdd, Dst: a8Pic, Color: proto.RenderColor{Alpha: 0x8000}, Rects: []proto.Rectangle{{X: 1, Y: 2, Width: 2, Height: 1}}})
+
+	if got, want := alphas(a8, 4, 4)[8:12], []byte{0, 192, 255, 0}; !slices.Equal(got, want) {
+		t.Fatalf("add: got %v, want %v", got, want)
+	}
+
+	c.ok(&proto.RenderFillRectanglesRequest{Op: proto.RenderPictOpSrc, Dst: argbPic, Color: clear, Rects: []proto.Rectangle{{Width: 4, Height: 2}}})
+	c.ok(&proto.RenderCompositeRequest{Op: proto.RenderPictOpOver, Src: solid(proto.RenderColor{Blue: 0xffff, Alpha: 0xffff}), Mask: a8Pic, Dst: argbPic, MaskY: 1, Width: 4, Height: 2})
+	check("masked", c.pixels(argb, 0, 0, 4, 2), []uint32{0, 0x80000080, 0xff0000ff, 0, 0, 0xc00000c0, 0xff0000ff, 0})
+
+	set := proto.RenderGlyphset(c.id())
+	c.ok(&proto.RenderCreateGlyphSetRequest{Gsid: set, Format: format[8]})
+	c.ok(&proto.RenderAddGlyphsRequest{Glyphset: set, Glyphids: []uint32{65}, Glyphs: []proto.RenderGlyphinfo{{Width: 2, Height: 2, Y: 2, XOff: 2}},
+		Data: []byte{255, 128, 0, 0, 0, 255, 0, 0}})
+
+	text := []byte{2, 0, 0, 0, 0, 0, 0, 2, 65, 65, 0, 0}
+	c.ok(&proto.RenderFillRectanglesRequest{Op: proto.RenderPictOpSrc, Dst: argbPic, Color: clear, Rects: []proto.Rectangle{{Width: 4, Height: 2}}})
+	c.ok(&proto.RenderCompositeGlyphs8Request{Op: proto.RenderPictOpOver, Src: white, Dst: argbPic, Glyphset: set, Glyphcmds: text})
+	check("glyphs", c.pixels(argb, 0, 0, 4, 2), []uint32{0xffffffff, 0x80808080, 0xffffffff, 0x80808080, 0, 0xffffffff, 0, 0xffffffff})
+
+	c.ok(&proto.RenderFillRectanglesRequest{Op: proto.RenderPictOpSrc, Dst: argbPic, Color: clear, Rects: []proto.Rectangle{{Width: 4, Height: 2}}})
+	c.ok(&proto.RenderSetPictureClipRectanglesRequest{Picture: argbPic, Rectangles: []proto.Rectangle{{X: 1, Width: 2, Height: 2}}})
+	c.ok(&proto.RenderCompositeGlyphs8Request{Op: proto.RenderPictOpOver, Src: white, Dst: argbPic, MaskFormat: format[8], Glyphset: set, Glyphcmds: text})
+	c.ok(&proto.RenderChangePictureRequest{Picture: argbPic, ValueMask: proto.RenderCPClipMask})
+	check("clipped glyphs", c.pixels(argb, 0, 0, 4, 2), []uint32{0, 0x80808080, 0xffffffff, 0, 0, 0xffffffff, 0, 0})
+
+	c.fail(&proto.RenderCompositeGlyphs8Request{Op: proto.RenderPictOpOver, Src: white, Dst: argbPic, Glyphset: set, Glyphcmds: []byte{1, 0, 0, 0, 0, 0, 0, 0, 66, 0, 0, 0}}, proto.RenderBadGlyph)
+	c.ok(&proto.RenderFreeGlyphsRequest{Glyphset: set, Glyphs: []proto.RenderGlyph{65}})
+	c.fail(&proto.RenderFreeGlyphsRequest{Glyphset: set, Glyphs: []proto.RenderGlyph{65}}, proto.RenderBadGlyph)
+	c.ok(&proto.RenderFreeGlyphSetRequest{Glyphset: set})
+	c.fail(&proto.RenderFreeGlyphSetRequest{Glyphset: set}, proto.RenderBadGlyphSet)
+
+	rgb, rgbPic := surface(24, 4, 1)
+	ramp := proto.RenderPicture(c.id())
+	stops := []proto.RenderColor{{Alpha: 0xffff}, {Red: 0xffff, Green: 0xffff, Blue: 0xffff, Alpha: 0xffff}}
+	c.fail(&proto.RenderCreateLinearGradientRequest{Picture: ramp, P2: proto.RenderPointfix{X: fx(4)}, Stops: []proto.RenderFixed{fx(1), fx(0)}, Colors: stops}, proto.BadValue)
+	c.ok(&proto.RenderCreateLinearGradientRequest{Picture: ramp, P2: proto.RenderPointfix{X: fx(4)}, Stops: []proto.RenderFixed{fx(0), fx(1)}, Colors: stops})
+	c.ok(&proto.RenderCompositeRequest{Op: proto.RenderPictOpSrc, Src: ramp, Dst: rgbPic, Width: 4, Height: 1})
+	check("gradient", c.pixels(rgb, 0, 0, 4, 1), []uint32{0x202020, 0x606060, 0x9f9f9f, 0xdfdfdf})
+
+	_, smallPic := surface(24, 2, 1)
+	c.ok(&proto.RenderFillRectanglesRequest{Op: proto.RenderPictOpSrc, Dst: smallPic, Color: proto.RenderColor{Red: 0xffff, Alpha: 0xffff}, Rects: []proto.Rectangle{{Width: 1, Height: 1}}})
+	c.ok(&proto.RenderFillRectanglesRequest{Op: proto.RenderPictOpSrc, Dst: smallPic, Color: proto.RenderColor{Green: 0xffff, Alpha: 0xffff}, Rects: []proto.Rectangle{{X: 1, Width: 1, Height: 1}}})
+	c.ok(&proto.RenderSetPictureTransformRequest{Picture: smallPic, Transform: proto.RenderTransform{Matrix11: fx(0.5), Matrix22: fx(1), Matrix33: fx(1)}})
+	c.ok(&proto.RenderCompositeRequest{Op: proto.RenderPictOpSrc, Src: smallPic, Dst: rgbPic, Width: 4, Height: 1})
+	check("scaled", c.pixels(rgb, 0, 0, 4, 1), []uint32{0xff0000, 0xff0000, 0x00ff00, 0x00ff00})
+
+	c.ok(&proto.RenderSetPictureTransformRequest{Picture: smallPic, Transform: proto.RenderTransform{Matrix11: fx(1), Matrix22: fx(1), Matrix33: fx(1)}})
+	c.ok(&proto.RenderChangePictureRequest{Picture: smallPic, ValueMask: proto.RenderCPRepeat, Repeat: proto.RenderRepeatReflect})
+	c.ok(&proto.RenderCompositeRequest{Op: proto.RenderPictOpSrc, Src: smallPic, Dst: rgbPic, SrcX: -1, Width: 4, Height: 1})
+	check("reflected", c.pixels(rgb, 0, 0, 4, 1), []uint32{0xff0000, 0xff0000, 0x00ff00, 0x00ff00})
+	c.fail(&proto.RenderSetPictureFilterRequest{Picture: smallPic, Filter: "sharpest"}, proto.BadName)
+	c.ok(&proto.RenderSetPictureFilterRequest{Picture: smallPic, Filter: "good"})
+
+	c.ok(&proto.RenderCompositeRequest{Op: proto.RenderPictOpSrc, Src: rgbPic, Dst: rgbPic, DstX: 1, Width: 3, Height: 1})
+	check("overlapping", c.pixels(rgb, 0, 0, 4, 1), []uint32{0xff0000, 0xff0000, 0xff0000, 0x00ff00})
+
+	c.ok(&proto.FreePixmapRequest{Pixmap: proto.Pixmap(rgb)})
+	c.ok(&proto.RenderCompositeRequest{Op: proto.RenderPictOpSrc, Src: rgbPic, Dst: winPic, Width: 4, Height: 1})
+	check("freed pixmap", c.pixels(root, 0, 0, 4, 1), []uint32{0xff0000, 0xff0000, 0xff0000, 0x00ff00})
+	c.ok(&proto.RenderFreePictureRequest{Picture: rgbPic})
+	c.fail(&proto.RenderFreePictureRequest{Picture: rgbPic}, proto.RenderBadPicture)
+
+	pointer := proto.Cursor(c.id())
+	c.fail(&proto.RenderCreateCursorRequest{Cid: pointer, Source: argbPic, X: 5}, proto.BadMatch)
+	c.ok(&proto.RenderCompositeRequest{Op: proto.RenderPictOpSrc, Src: solid(proto.RenderColor{Red: 0x8000, Alpha: 0x8000}), Dst: argbPic, Width: 4, Height: 2})
+	c.ok(&proto.RenderCreateCursorRequest{Cid: pointer, Source: argbPic, X: 3, Y: 1})
+	c.ok(&proto.ChangeWindowAttributesRequest{Window: w, ValueMask: proto.CWCursor, Cursor: pointer})
+	s.Motion(2, 2)
+	c.sync()
+
+	if cu := s.Cursor(); cu.Width != 4 || cu.Height != 2 || cu.HotX != 3 || cu.HotY != 1 || cu.Pix[0] != 0x80800000 {
+		t.Fatalf("cursor %+v", cu)
+	}
+
+	c.ok(&proto.DestroyWindowRequest{Window: w})
+	c.fail(&proto.RenderFreePictureRequest{Picture: winPic}, proto.RenderBadPicture)
+}
+
+func TestOperators(t *testing.T) {
+	for _, tc := range []struct {
+		op      uint8
+		s, d, r uint32
+	}{
+		{proto.RenderPictOpClear, 0xff112233, 0xff445566, 0},
+		{proto.RenderPictOpOver, 0x80800000, 0xffffffff, 0xffff7f7f},
+		{proto.RenderPictOpOverReverse, 0xffffffff, 0x80800000, 0xffff7f7f},
+		{proto.RenderPictOpIn, 0xffffffff, 0x80000000, 0x80808080},
+		{proto.RenderPictOpOut, 0xffffffff, 0x80000000, 0x7f7f7f7f},
+		{proto.RenderPictOpAtop, 0xff0000ff, 0x80800000, 0x80000080},
+		{proto.RenderPictOpXor, 0xff0000ff, 0xffff0000, 0},
+		{proto.RenderPictOpAdd, 0x80808080, 0xc0c0c0c0, 0xffffffff},
+		{proto.RenderPictOpSaturate, 0xffffffff, 0x80000000, 0xff7f7f7f},
+		{proto.RenderPictOpDisjointOver, 0x40404040, 0x40000000, 0x80404040},
+		{proto.RenderPictOpConjointOver, 0x40404040, 0x80000000, 0x80404040},
+		{proto.RenderPictOpMultiply, 0xff808080, 0xff808080, 0xff404040},
+		{proto.RenderPictOpScreen, 0xff808080, 0xff808080, 0xffc0c0c0},
+		{proto.RenderPictOpDifference, 0xffff0000, 0xff800000, 0xff7f0000},
+		{proto.RenderPictOpHSLLuminosity, 0xffffffff, 0xffff0000, 0xffffffff},
+		{proto.RenderPictOpHSLColor, 0xffff0000, 0xff808080, 0xffff4a4a},
+	} {
+		if got := operate(tc.op, tc.s, tc.s>>24*0x01010101, tc.d); got != tc.r {
+			t.Errorf("operator %d: %08x on %08x gives %08x, want %08x", tc.op, tc.s, tc.d, got, tc.r)
+		}
 	}
 }

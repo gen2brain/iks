@@ -18,8 +18,15 @@ func newCanvas(width, height int, depth uint8) canvas {
 func (cv *canvas) bounds() rect { return rect{0, 0, cv.width, cv.height} }
 
 func depthMask(depth uint8) uint32 {
-	if depth == 1 {
+	switch depth {
+	case 1:
 		return 1
+	case 4:
+		return 0xf
+	case 8:
+		return 0xff
+	case 32:
+		return 0xffffffff
 	}
 
 	return 0xffffff
@@ -27,7 +34,8 @@ func depthMask(depth uint8) uint32 {
 
 type pixmap struct {
 	canvas
-	id proto.Pixmap
+	id   proto.Pixmap
+	refs int
 }
 
 func rop(function uint8, src, dst uint32) uint32 {

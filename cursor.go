@@ -1,6 +1,8 @@
 package iks
 
 import (
+	"slices"
+
 	"github.com/gen2brain/iks/internal/proto"
 )
 
@@ -13,10 +15,17 @@ type cursor struct {
 	source []bool
 	mask   []bool
 	fg, bg uint32
+	argb   []uint32
 	shape  *CursorImage
 }
 
+const maxCursorSide = 1024
+
 func (cu *cursor) image() []uint32 {
+	if cu.argb != nil {
+		return slices.Clone(cu.argb)
+	}
+
 	pix := make([]uint32, cu.width*cu.height)
 
 	for i := range pix {
@@ -68,7 +77,7 @@ func (c *client) CreateCursor(q *proto.CreateCursorRequest) error {
 		}
 	}
 
-	if src.depth != 1 || int(q.X) >= src.width || int(q.Y) >= src.height {
+	if src.depth != 1 || int(q.X) > src.width || int(q.Y) > src.height {
 		return bad(proto.BadMatch, 0)
 	}
 
