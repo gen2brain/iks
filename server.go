@@ -43,6 +43,8 @@ type Config struct {
 	Cookie []byte
 	Bell   func()
 	Trace  func(client int, request string, err error)
+
+	WindowManager bool
 }
 
 type Server struct {
@@ -61,6 +63,7 @@ type Server struct {
 	cursorWatch []cursorWatch
 	hides       []*client
 	serials     uint32
+	wm          *wm
 	focus       focus
 	saver       proto.GetScreenSaverReply
 	pointer     struct{ x, y int16 }
@@ -132,6 +135,11 @@ func New(cfg Config) *Server {
 	s.focus = focus{window: proto.Window(proto.InputFocusPointerRoot), revertTo: proto.InputFocusPointerRoot}
 	s.settle()
 
+	if cfg.WindowManager {
+		s.startWM()
+		s.settle()
+	}
+
 	return s
 }
 
@@ -142,7 +150,7 @@ func (s *Server) Close() {
 	s.closed = true
 
 	for _, c := range s.clients {
-		if c != nil && !c.gone {
+		if c != nil && !c.gone && c.conn != nil {
 			c.conn.Close()
 		}
 	}
@@ -391,12 +399,11 @@ func (s *Server) remove(c *client) {
 
 	if c.closeDown != proto.CloseDownDestroyAll {
 		c.retained = true
-		s.settle()
-
-		return
+	} else {
+		s.release(c)
 	}
 
-	s.release(c)
+	s.resumeWM()
 	s.settle()
 }
 

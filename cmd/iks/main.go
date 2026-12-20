@@ -116,6 +116,7 @@ func main() {
 	script := flag.String("control", "", "file or FIFO with input commands: motion X Y, button N 0|1, key CODE 0|1, sleep MS, shot FILE")
 	verbose := flag.Bool("v", false, "log connections")
 	trace := flag.Bool("trace", false, "log every request")
+	manage := flag.Bool("wm", false, "run the built-in window manager")
 	flag.Parse()
 
 	if *display >= 0 {
@@ -132,6 +133,8 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+
+	cfg.WindowManager = *manage
 
 	if *trace {
 		cfg.Trace = func(client int, request string, err error) {

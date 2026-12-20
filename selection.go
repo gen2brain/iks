@@ -226,6 +226,20 @@ func (c *client) SendEvent(q *proto.SendEventRequest) error {
 			return
 		}
 
+		if o.wm != nil {
+			if m, ok := ev.(*proto.ClientMessageEvent); ok {
+				message := *m
+
+				if c.order != o.order {
+					swapUnits(message.Data[:], m.Format)
+				}
+
+				o.send(&message)
+			}
+
+			return
+		}
+
 		start := len(o.w.B)
 
 		if o.order == c.order {

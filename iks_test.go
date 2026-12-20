@@ -2584,3 +2584,222 @@ func TestFixes(t *testing.T) {
 		t.Fatalf("a shown cursor has no image: %+v", cu)
 	}
 }
+
+func TestWindowManager(t *testing.T) {
+	s := New(Config{Width: 400, Height: 300, WindowManager: true})
+	c := dial(t, s, binary.BigEndian, nil)
+	root := c.setup.Roots[0].Root
+
+	longs := func(values ...uint32) []byte {
+		data := make([]byte, 4*len(values))
+		for i, v := range values {
+			c.order.PutUint32(data[i*4:], v)
+		}
+
+		return data
+	}
+
+	parent := func(w proto.Window) proto.Window {
+		t.Helper()
+
+		var tree proto.QueryTreeReply
+
+		c.reply(&proto.QueryTreeRequest{Window: w}, &tree)
+
+		return tree.Parent
+	}
+
+	at := func(w proto.Window) (int16, int16) {
+		t.Helper()
+
+		var reply proto.TranslateCoordinatesReply
+
+		c.reply(&proto.TranslateCoordinatesRequest{SrcWindow: w, DstWindow: root}, &reply)
+
+		return reply.DstX, reply.DstY
+	}
+
+	size := func(w proto.Window) (uint16, uint16) {
+		t.Helper()
+
+		var reply proto.GetGeometryReply
+
+		c.reply(&proto.GetGeometryRequest{Drawable: proto.Drawable(w)}, &reply)
+
+		return reply.Width, reply.Height
+	}
+
+	message := func(w proto.Window, kind string, values ...uint32) {
+		t.Helper()
+
+		ev := &proto.ClientMessageEvent{Format: 32, Window: w, Type: c.atom(kind)}
+		copy(ev.Data[:], longs(values...))
+
+		out := proto.NewWriter(c.order)
+		ev.Encode(out, 0)
+
+		q := &proto.SendEventRequest{Destination: root, EventMask: proto.EventMaskSubstructureRedirect | proto.EventMaskSubstructureNotify}
+		copy(q.Event[:], out.B)
+		c.ok(q)
+	}
+
+	var check proto.GetPropertyReply
+
+	c.reply(&proto.GetPropertyRequest{Window: root, Property: c.atom("_NET_SUPPORTING_WM_CHECK"), Type: proto.AtomWINDOW, LongLength: 1}, &check)
+	if check.Format != 32 || len(check.Value) != 4 {
+		t.Fatalf("_NET_SUPPORTING_WM_CHECK %+v", check)
+	}
+
+	w := c.window(root, 0, 0, 100, 50, proto.EventMaskButtonPress)
+	c.ok(&proto.ChangePropertyRequest{Window: w, Property: c.atom("WM_PROTOCOLS"), Type: proto.AtomATOM, Format: 32, DataLen: 1, Data: longs(uint32(c.atom("WM_DELETE_WINDOW")))})
+	c.ok(&proto.ChangePropertyRequest{Window: w, Property: proto.AtomWMNAME, Type: proto.AtomSTRING, Format: 8, DataLen: 5, Data: []byte("title")})
+	c.ok(&proto.MapWindowRequest{Window: w})
+
+	frame := parent(w)
+	if frame == root || parent(frame) != root {
+		t.Fatalf("the window was not framed: parent %x", frame)
+	}
+
+	if x, y := at(w); x != wmCascade+wmBorder || y != wmCascade+wmTitle {
+		t.Fatalf("client at %d,%d", x, y)
+	}
+
+	if got := c.pixels(proto.Drawable(root), wmCascade+1, wmCascade+1, 1, 1); got[0] != wmActive {
+		t.Fatalf("title pixel %06x", got[0])
+	}
+
+	var extents proto.GetPropertyReply
+
+	c.reply(&proto.GetPropertyRequest{Window: w, Property: c.atom("_NET_FRAME_EXTENTS"), Type: proto.AtomCARDINAL, LongLength: 4}, &extents)
+	if !bytes.Equal(extents.Value, longs(wmBorder, wmBorder, wmTitle, wmBorder)) {
+		t.Fatalf("frame extents % x", extents.Value)
+	}
+
+	other := c.window(root, 0, 0, 40, 40, 0)
+	c.ok(&proto.MapWindowRequest{Window: other})
+
+	var focus proto.GetInputFocusReply
+
+	c.reply(&proto.GetInputFocusRequest{}, &focus)
+	if focus.Focus != other {
+		t.Fatalf("focus %x, want the new window %x", focus.Focus, other)
+	}
+
+	s.Motion(120, 60)
+	s.Button(1, true)
+	c.input(&proto.ButtonPressEvent{Detail: 1, Root: root, Event: w, RootX: 120, RootY: 60, EventX: 120 - wmCascade - wmBorder, EventY: 60 - wmCascade - wmTitle, SameScreen: true})
+	s.Button(1, false)
+	c.reply(&proto.GetInputFocusRequest{}, &focus)
+
+	if focus.Focus != w {
+		t.Fatalf("focus %x after a click, want %x", focus.Focus, w)
+	}
+
+	s.Motion(wmCascade+30, wmCascade+8)
+	s.Button(1, true)
+	s.Motion(wmCascade+80, wmCascade+58)
+	s.Motion(wmCascade+130, wmCascade+108)
+	s.Button(1, false)
+
+	if x, y := at(w); x != wmCascade+wmBorder+100 || y != wmCascade+wmTitle+100 {
+		t.Fatalf("client at %d,%d after a move", x, y)
+	}
+
+	s.Motion(wmCascade+100+2*wmBorder+100-1, wmCascade+100+wmTitle+wmBorder+50-1)
+	s.Button(1, true)
+	s.Motion(wmCascade+100+2*wmBorder+100-1+20, wmCascade+100+wmTitle+wmBorder+50-1+10)
+	s.Button(1, false)
+
+	if width, height := size(w); width != 120 || height != 60 {
+		t.Fatalf("client %dx%d after a resize by the corner", width, height)
+	}
+
+	c.ok(&proto.ConfigureWindowRequest{Window: w, ValueMask: proto.ConfigWindowWidth | proto.ConfigWindowHeight, Width: 140, Height: 70})
+
+	if width, height := size(frame); width != 140+2*wmBorder || height != 70+wmTitle+wmBorder {
+		t.Fatalf("frame %dx%d", width, height)
+	}
+
+	message(w, "_NET_WM_STATE", 1, uint32(c.atom("_NET_WM_STATE_FULLSCREEN")))
+
+	x, y := at(w)
+	if width, height := size(w); x != 0 || y != 0 || width != 400 || height != 300 {
+		t.Fatalf("fullscreen client %dx%d at %d,%d", width, height, x, y)
+	}
+
+	message(w, "_NET_WM_STATE", 0, uint32(c.atom("_NET_WM_STATE_FULLSCREEN")))
+
+	x, y = at(w)
+	if width, height := size(w); x != wmCascade+wmBorder+100 || y != wmCascade+wmTitle+100 || width != 140 || height != 70 {
+		t.Fatalf("restored client %dx%d at %d,%d", width, height, x, y)
+	}
+
+	c.sync()
+	c.events = nil
+
+	s.Motion(wmCascade+100+140+2*wmBorder-wmBorder-wmButton/2-2, wmCascade+100+wmTitle/2)
+	s.Button(1, true)
+	s.Button(1, false)
+	c.sync()
+
+	if len(c.events) != 1 || c.events[0][0] != proto.EvClientMessage|0x80 || proto.Atom(c.order.Uint32(c.events[0][8:])) != c.atom("WM_PROTOCOLS") ||
+		proto.Atom(c.order.Uint32(c.events[0][12:])) != c.atom("WM_DELETE_WINDOW") {
+		t.Fatalf("after a click on the close button: % x", c.events)
+	}
+
+	c.events = nil
+
+	manager := dial(t, s, binary.LittleEndian, nil)
+	manager.ok(&proto.ChangeWindowAttributesRequest{Window: root, ValueMask: proto.CWEventMask, EventMask: proto.EventMaskSubstructureRedirect})
+
+	if parent(w) != root || parent(other) != root {
+		t.Fatal("the windows are still framed while another window manager runs")
+	}
+
+	if x, y := at(w); x != wmCascade+wmBorder+100 || y != wmCascade+wmTitle+100 {
+		t.Fatalf("client at %d,%d after the frames went", x, y)
+	}
+
+	manager.ok(&proto.ChangeWindowAttributesRequest{Window: root, ValueMask: proto.CWEventMask})
+
+	if parent(w) == root {
+		t.Fatal("the window is not framed again after the other window manager let go")
+	}
+
+	manager.ok(&proto.ChangeWindowAttributesRequest{Window: root, ValueMask: proto.CWEventMask, EventMask: proto.EventMaskSubstructureRedirect})
+
+	if parent(w) != root {
+		t.Fatal("the window is still framed after the other window manager came back")
+	}
+
+	destroy := proto.NewWriter(c.order)
+	(&proto.DestroyNotifyEvent{Event: root, Window: w}).Encode(destroy, 0)
+
+	forged := &proto.SendEventRequest{Destination: root, EventMask: proto.EventMaskSubstructureNotify}
+	copy(forged.Event[:], destroy.B)
+
+	manager.conn.Close()
+	time.Sleep(50 * time.Millisecond)
+	c.ok(forged)
+
+	if parent(w) == root {
+		t.Fatal("the window is not framed again after the other window manager left")
+	}
+
+	c.ok(&proto.UnmapWindowRequest{Window: w})
+
+	if parent(w) != root {
+		t.Fatal("a withdrawn window is still framed")
+	}
+
+	c.ok(&proto.DestroyWindowRequest{Window: other})
+	c.ok(&proto.MapWindowRequest{Window: w})
+	c.ok(&proto.DestroyWindowRequest{Window: w})
+
+	var tree proto.QueryTreeReply
+
+	c.reply(&proto.QueryTreeRequest{Window: root}, &tree)
+	if len(tree.Children) != 1 {
+		t.Fatalf("%d windows left on the root, want only the window manager's", len(tree.Children))
+	}
+}

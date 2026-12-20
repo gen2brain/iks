@@ -216,6 +216,10 @@ func (s *Server) unselect(w *window, c *client) {
 }
 
 func (s *Server) selectInput(c *client, w *window, mask uint32) error {
+	if m := s.wm; m != nil && m.active && c != m.c && w == s.root && mask&proto.EventMaskSubstructureRedirect != 0 {
+		m.stop()
+	}
+
 	for _, sel := range w.selects {
 		if sel.c != c && sel.mask&mask&exclusiveMasks != 0 {
 			return bad(proto.BadAccess, 0)
@@ -226,6 +230,10 @@ func (s *Server) selectInput(c *client, w *window, mask uint32) error {
 
 	if mask != 0 {
 		w.selects = append(w.selects, selected{c, mask})
+	}
+
+	if w == s.root {
+		s.resumeWM()
 	}
 
 	return nil

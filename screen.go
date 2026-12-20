@@ -28,13 +28,27 @@ func (w *window) outerRect(px, py int) rect {
 }
 
 func (s *Server) settle() {
-	if !s.dirty {
-		return
+	for {
+		if s.wm != nil {
+			s.wm.drain()
+		}
+
+		if s.dirty {
+			s.dirty = false
+			s.layout(s.root, rectRegion(s.fb.bounds()), s.fb.bounds(), 0, 0)
+			s.settleInput()
+
+			continue
+		}
+
+		if s.wm == nil || len(s.wm.queue) == 0 || s.wm.busy {
+			break
+		}
 	}
 
-	s.dirty = false
-	s.layout(s.root, rectRegion(s.fb.bounds()), s.fb.bounds(), 0, 0)
-	s.settleInput()
+	if s.wm != nil {
+		s.wm.paint()
+	}
 }
 
 func (s *Server) hide(w *window) {

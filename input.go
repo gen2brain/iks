@@ -923,6 +923,7 @@ func (s *Server) inject(in input) {
 
 	if !s.closed {
 		s.enqueue(in)
+		s.settle()
 		s.refreshCursor()
 	}
 }

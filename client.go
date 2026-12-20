@@ -31,6 +31,7 @@ type client struct {
 	closeDown    uint8
 	saveSet      []saved
 	fixesVersion uint32
+	wm           *wm
 }
 
 func bad(code uint8, value uint32) error {
@@ -50,6 +51,11 @@ func (c *client) flush() {
 
 func (c *client) send(ev proto.Event) {
 	if c.gone {
+		return
+	}
+
+	if c.wm != nil {
+		c.wm.queue = append(c.wm.queue, ev)
 		return
 	}
 
@@ -268,6 +274,10 @@ func (c *client) KillClient(q *proto.KillClientRequest) error {
 	o := s.owner(q.Resource)
 	if o == nil || q.Resource>>idShift >= maxClients || s.res[q.Resource] == nil {
 		return bad(proto.BadValue, q.Resource)
+	}
+
+	if o.wm != nil {
+		return nil
 	}
 
 	if o.retained {
