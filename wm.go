@@ -144,7 +144,12 @@ func (s *Server) startWM() {
 }
 
 func (s *Server) resumeWM() {
-	if m := s.wm; m != nil && !m.active && s.root.selector(proto.EventMaskSubstructureRedirect) == nil {
+	m := s.wm
+	if m == nil || m.active || s.root.selector(proto.EventMaskSubstructureRedirect) != nil {
+		return
+	}
+
+	if sel := s.sels[m.atom("WM_S0")]; sel == nil || sel.client == nil {
 		m.start()
 	}
 }
@@ -190,6 +195,15 @@ func (m *wm) start() {
 	for _, name := range wmSupported {
 		supported = append(supported, uint32(m.atom(name)))
 	}
+
+	now := s.now()
+	m.c.SetSelectionOwner(&proto.SetSelectionOwnerRequest{Owner: m.check, Selection: m.atom("WM_S0"), Time: now})
+
+	manager := &proto.ClientMessageEvent{Format: 32, Window: rootID, Type: m.atom("MANAGER")}
+	binary.LittleEndian.PutUint32(manager.Data[0:], uint32(now))
+	binary.LittleEndian.PutUint32(manager.Data[4:], uint32(m.atom("WM_S0")))
+	binary.LittleEndian.PutUint32(manager.Data[8:], uint32(m.check))
+	m.send(rootID, proto.EventMaskStructureNotify, manager)
 
 	font := proto.Font(m.id())
 	m.cursors = map[int]proto.Cursor{}
@@ -1106,6 +1120,10 @@ func (m *wm) handle(ev proto.Event) {
 	case *proto.ShapeNotifyEvent:
 		if f := m.clients[ev.AffectedWindow]; f != nil && ev.ShapeKind == proto.ShapeSKBounding {
 			m.shape(f)
+		}
+	case *proto.SelectionClearEvent:
+		if ev.Selection == m.atom("WM_S0") {
+			m.stop()
 		}
 	case *proto.ExposeEvent:
 		if f := m.frames[ev.Window]; f != nil {

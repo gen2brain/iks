@@ -2858,6 +2858,31 @@ func TestWindowManager(t *testing.T) {
 		t.Fatal("the window is still framed after the other window manager came back")
 	}
 
+	var owner proto.GetSelectionOwnerReply
+
+	manager.reply(&proto.GetSelectionOwnerRequest{Selection: manager.atom("WM_S0")}, &owner)
+
+	if owner.Owner != proto.WindowNone {
+		t.Fatalf("WM_S0 still owned by %#x after the window manager stood down", owner.Owner)
+	}
+
+	manager.ok(&proto.ChangeWindowAttributesRequest{Window: root, ValueMask: proto.CWEventMask})
+	manager.reply(&proto.GetSelectionOwnerRequest{Selection: manager.atom("WM_S0")}, &owner)
+
+	if owner.Owner == proto.WindowNone || parent(w) == root {
+		t.Fatal("the window manager does not own WM_S0 while it runs")
+	}
+
+	replacing := manager.window(root, -5, -5, 1, 1, 0)
+	manager.ok(&proto.SetSelectionOwnerRequest{Owner: replacing, Selection: manager.atom("WM_S0")})
+	manager.fail(&proto.GetWindowAttributesRequest{Window: owner.Owner}, proto.BadWindow)
+
+	if parent(w) != root {
+		t.Fatal("the window is still framed after WM_S0 was taken")
+	}
+
+	manager.ok(&proto.ChangeWindowAttributesRequest{Window: root, ValueMask: proto.CWEventMask, EventMask: proto.EventMaskSubstructureRedirect})
+
 	destroy := proto.NewWriter(c.order)
 	(&proto.DestroyNotifyEvent{Event: root, Window: w}).Encode(destroy, 0)
 
