@@ -109,8 +109,6 @@ type wm struct {
 	s       *Server
 	c       *client
 	active  bool
-	busy    bool
-	queue   []proto.Event
 	frames  map[proto.Window]*frame
 	clients map[proto.Window]*frame
 	focus   *frame
@@ -126,8 +124,14 @@ type wm struct {
 
 func (s *Server) startWM() {
 	m := &wm{s: s, frames: map[proto.Window]*frame{}, clients: map[proto.Window]*frame{}}
-	m.c = &client{s: s, order: binary.LittleEndian, base: wmSlot << idShift, w: proto.NewWriter(binary.LittleEndian), wm: m}
-	s.clients[wmSlot] = m.c
+	m.c = s.internal(wmSlot, func(ev proto.Event) {
+		if m.active {
+			m.handle(ev)
+		}
+	}, func(ev proto.Event) bool {
+		_, ok := ev.(*proto.ClientMessageEvent)
+		return ok
+	})
 	s.wm = m
 	m.start()
 }
@@ -214,7 +218,7 @@ func (m *wm) stop() {
 
 	m.c.DestroyWindow(&proto.DestroyWindowRequest{Window: m.check})
 	s.selectInput(m.c, s.root, 0)
-	m.active, m.focus, m.drag, m.queue = false, nil, drag{}, nil
+	m.active, m.focus, m.drag, m.c.local.queue = false, nil, drag{}, nil
 }
 
 func (m *wm) list() {
@@ -1067,25 +1071,6 @@ func (m *wm) handle(ev proto.Event) {
 	case *proto.ClientMessageEvent:
 		m.clientMessage(ev)
 	}
-}
-
-func (m *wm) drain() {
-	if m.busy {
-		return
-	}
-
-	m.busy = true
-
-	for len(m.queue) > 0 {
-		ev := m.queue[0]
-		m.queue = m.queue[1:]
-
-		if m.active {
-			m.handle(ev)
-		}
-	}
-
-	m.busy = false
 }
 
 func (m *wm) paint() {

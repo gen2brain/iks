@@ -29,8 +29,8 @@ func (w *window) outerRect(px, py int) rect {
 
 func (s *Server) settle() {
 	for {
-		if s.wm != nil {
-			s.wm.drain()
+		for _, l := range s.locals {
+			l.drain()
 		}
 
 		if s.dirty {
@@ -41,7 +41,7 @@ func (s *Server) settle() {
 			continue
 		}
 
-		if s.wm == nil || len(s.wm.queue) == 0 || s.wm.busy {
+		if !slices.ContainsFunc(s.locals, (*local).pending) {
 			break
 		}
 	}

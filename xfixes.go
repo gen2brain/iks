@@ -63,6 +63,10 @@ func rectangle(r rect) proto.Rectangle {
 }
 
 func (s *Server) selectionNotify(selection proto.Atom, sel *selection, subtype uint8) {
+	if s.clip != nil && subtype == proto.XFixesSelectionEventSetSelectionOwner {
+		s.clip.owned(selection, sel)
+	}
+
 	owner := proto.Window(proto.WindowNone)
 	if sel.owner != nil {
 		owner = sel.owner.id

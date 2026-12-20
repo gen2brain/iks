@@ -226,8 +226,12 @@ func (c *client) SendEvent(q *proto.SendEventRequest) error {
 			return
 		}
 
-		if o.wm != nil {
-			if m, ok := ev.(*proto.ClientMessageEvent); ok {
+		if o.local != nil {
+			m, ok := ev.(*proto.ClientMessageEvent)
+
+			switch {
+			case !o.local.accept(ev):
+			case ok:
 				message := *m
 
 				if c.order != o.order {
@@ -235,6 +239,8 @@ func (c *client) SendEvent(q *proto.SendEventRequest) error {
 				}
 
 				o.send(&message)
+			default:
+				o.send(ev)
 			}
 
 			return

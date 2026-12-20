@@ -3583,3 +3583,174 @@ func TestRandR(t *testing.T) {
 		t.Fatalf("pointer at %d,%d", x, y)
 	}
 }
+
+func TestClipboard(t *testing.T) {
+	got := make(chan string, 4)
+	s := New(Config{Width: 100, Height: 100, Clipboard: func(text string) { got <- text }})
+	c := dial(t, s, binary.BigEndian, nil)
+	root := c.setup.Roots[0].Root
+
+	clip, utf8, held := c.atom("CLIPBOARD"), c.atom("UTF8_STRING"), c.atom("IKS_CLIPBOARD")
+	bridge := s.clip.window
+
+	w := c.window(root, 0, 0, 10, 10, 0)
+	c.selectInput(bridge, proto.EventMaskPropertyChange)
+
+	host := func(want string) {
+		t.Helper()
+
+		select {
+		case text := <-got:
+			if text != want {
+				t.Fatalf("clipboard %q, want %q", text, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no clipboard text, want %q", want)
+		}
+	}
+
+	answer := func(target, property, typ proto.Atom, data []byte) {
+		t.Helper()
+
+		if typ != proto.AtomNone {
+			c.ok(&proto.ChangePropertyRequest{Window: bridge, Property: property, Type: typ, Format: 8, DataLen: uint32(len(data)), Data: data})
+			c.input(&proto.PropertyNotifyEvent{Window: bridge, Atom: property})
+		}
+
+		wr := proto.NewWriter(c.order)
+		(&proto.SelectionNotifyEvent{Requestor: bridge, Selection: clip, Target: target, Property: property}).Encode(wr, 0)
+
+		q := &proto.SendEventRequest{Destination: bridge}
+		copy(q.Event[:], wr.B)
+		c.ok(q)
+	}
+
+	deleted := &proto.PropertyNotifyEvent{Window: bridge, Atom: held, State: proto.PropertyDelete}
+
+	c.ok(&proto.SetSelectionOwnerRequest{Owner: w, Selection: clip})
+	c.input(&proto.SelectionRequestEvent{Owner: w, Requestor: bridge, Selection: clip, Target: utf8, Property: held})
+	answer(utf8, held, utf8, []byte("héllo"))
+	c.input(deleted)
+	host("héllo")
+
+	c.ok(&proto.SetSelectionOwnerRequest{Owner: w, Selection: clip})
+	c.input(&proto.SelectionRequestEvent{Owner: w, Requestor: bridge, Selection: clip, Target: utf8, Property: held})
+	answer(utf8, proto.AtomNone, 0, nil)
+	c.input(&proto.SelectionRequestEvent{Owner: w, Requestor: bridge, Selection: clip, Target: proto.AtomSTRING, Property: held})
+	answer(proto.AtomSTRING, held, proto.AtomSTRING, []byte{'c', 0xe9})
+	c.input(deleted)
+	host("cé")
+
+	c.ok(&proto.SetSelectionOwnerRequest{Owner: w, Selection: clip})
+	c.input(&proto.SelectionRequestEvent{Owner: w, Requestor: bridge, Selection: clip, Target: utf8, Property: held})
+	c.ok(&proto.ChangePropertyRequest{Window: bridge, Property: held, Type: c.atom("INCR"), Format: 32, DataLen: 1, Data: c.order.AppendUint32(nil, 4)})
+	c.input(&proto.PropertyNotifyEvent{Window: bridge, Atom: held})
+	answer(utf8, held, 0, nil)
+	c.input(deleted)
+
+	for _, chunk := range []string{"ab", "cd", ""} {
+		c.ok(&proto.ChangePropertyRequest{Window: bridge, Property: held, Type: utf8, Format: 8, DataLen: uint32(len(chunk)), Data: []byte(chunk)})
+		c.input(&proto.PropertyNotifyEvent{Window: bridge, Atom: held})
+		c.input(deleted)
+	}
+
+	host("abcd")
+
+	s.SetClipboard("zdravo ž")
+	c.input(&proto.SelectionClearEvent{Owner: w, Selection: clip})
+
+	var owner proto.GetSelectionOwnerReply
+
+	c.reply(&proto.GetSelectionOwnerRequest{Selection: clip}, &owner)
+	if owner.Owner != bridge {
+		t.Fatalf("owner %#x, want the bridge %#x", owner.Owner, bridge)
+	}
+
+	other := dial(t, s, binary.LittleEndian, nil)
+	mine := other.window(root, 0, 0, 10, 10, 0)
+	prop := other.atom("DATA")
+
+	fetch := func(target proto.Atom) (proto.GetPropertyReply, bool) {
+		t.Helper()
+
+		other.ok(&proto.ConvertSelectionRequest{Requestor: mine, Selection: clip, Target: target, Property: prop})
+		other.sync()
+
+		if len(other.events) != 1 {
+			t.Fatalf("%d events after ConvertSelection", len(other.events))
+		}
+
+		var note proto.SelectionNotifyEvent
+
+		note.Decode(proto.NewReader(other.order, other.events[0]))
+		other.events = nil
+
+		if note.Requestor != mine || note.Selection != clip || note.Target != target {
+			t.Fatalf("SelectionNotify %+v", note)
+		}
+
+		var value proto.GetPropertyReply
+
+		if note.Property == proto.AtomNone {
+			return value, false
+		}
+
+		other.reply(&proto.GetPropertyRequest{Delete: true, Window: mine, Property: prop, LongLength: 1000}, &value)
+
+		return value, true
+	}
+
+	if v, ok := fetch(utf8); !ok || v.Type != utf8 || string(v.Value) != "zdravo ž" {
+		t.Fatalf("UTF8_STRING %+v", v)
+	}
+
+	if v, ok := fetch(proto.AtomSTRING); !ok || v.Type != proto.AtomSTRING || string(v.Value) != "zdravo ?" {
+		t.Fatalf("STRING %+v", v)
+	}
+
+	if v, ok := fetch(other.atom("TARGETS")); !ok || v.Type != proto.AtomATOM || v.Format != 32 || len(v.Value) != 32 ||
+		!bytes.Contains(v.Value, binary.LittleEndian.AppendUint32(nil, uint32(utf8))) {
+		t.Fatalf("TARGETS %+v", v)
+	}
+
+	if v, ok := fetch(other.atom("image/png")); ok {
+		t.Fatalf("image/png converted: %+v", v)
+	}
+
+	first, second := other.atom("FIRST"), other.atom("SECOND")
+	pairs := []uint32{uint32(utf8), uint32(first), uint32(other.atom("image/png")), uint32(second)}
+
+	var list []byte
+	for _, a := range pairs {
+		list = binary.LittleEndian.AppendUint32(list, a)
+	}
+
+	other.ok(&proto.ChangePropertyRequest{Window: mine, Property: prop, Type: other.atom("ATOM_PAIR"), Format: 32, DataLen: 4, Data: list})
+
+	v, ok := fetch(other.atom("MULTIPLE"))
+	if !ok || len(v.Value) != 16 || binary.LittleEndian.Uint32(v.Value[4:]) != uint32(first) || binary.LittleEndian.Uint32(v.Value[12:]) != 0 {
+		t.Fatalf("MULTIPLE %+v", v)
+	}
+
+	other.reply(&proto.GetPropertyRequest{Window: mine, Property: first, LongLength: 1000}, &v)
+	if string(v.Value) != "zdravo ž" {
+		t.Fatalf("MULTIPLE first %+v", v)
+	}
+
+	other.ok(&proto.DestroyWindowRequest{Window: bridge})
+	c.ok(&proto.SetSelectionOwnerRequest{Owner: w, Selection: clip})
+	c.input(&proto.SelectionRequestEvent{Owner: w, Requestor: bridge, Selection: clip, Target: utf8, Property: held})
+
+	plain := New(Config{Width: 10, Height: 10})
+	if plain.clip != nil {
+		t.Fatal("the clipboard bridge runs without Config.Clipboard")
+	}
+
+	plain.SetClipboard("x")
+	if plain.clip == nil || plain.sels[plain.clip.selection].owner.id != plain.clip.window {
+		t.Fatal("SetClipboard did not take the selection")
+	}
+
+	s.Close()
+	s.Close()
+}

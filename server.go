@@ -37,12 +37,13 @@ const (
 )
 
 type Config struct {
-	Width  int
-	Height int
-	DPI    int
-	Cookie []byte
-	Bell   func()
-	Trace  func(client int, request string, err error)
+	Width     int
+	Height    int
+	DPI       int
+	Cookie    []byte
+	Bell      func()
+	Clipboard func(text string)
+	Trace     func(client int, request string, err error)
 
 	WindowManager bool
 }
@@ -64,6 +65,8 @@ type Server struct {
 	hides       []*client
 	serials     uint32
 	wm          *wm
+	clip        *clipboard
+	locals      []*local
 	xiProps     [2][]*property
 	rr          randr
 	focus       focus
@@ -144,12 +147,20 @@ func New(cfg Config) *Server {
 		s.settle()
 	}
 
+	if cfg.Clipboard != nil {
+		s.startClipboard()
+	}
+
 	return s
 }
 
 func (s *Server) Close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if s.clip != nil && !s.closed {
+		close(s.clip.wake)
+	}
 
 	s.closed = true
 
@@ -284,7 +295,7 @@ func (s *Server) admit(conn net.Conn, order proto.Order) (*client, error) {
 
 	slot := 0
 
-	for i := 1; i < maxClients; i++ {
+	for i := 1; i < clipSlot; i++ {
 		if s.clients[i] == nil {
 			slot = i
 			break
@@ -313,6 +324,18 @@ func (s *Server) admit(conn net.Conn, order proto.Order) (*client, error) {
 	c.flush()
 
 	return c, nil
+}
+
+func (s *Server) internal(slot uint32, handle func(proto.Event), accept func(proto.Event) bool) *client {
+	c := &client{
+		s: s, order: binary.LittleEndian, base: slot << idShift, w: proto.NewWriter(binary.LittleEndian),
+		local: &local{handle: handle, accept: accept},
+	}
+
+	s.clients[slot] = c
+	s.locals = append(s.locals, c.local)
+
+	return c
 }
 
 func (s *Server) mm(pixels int) uint16 {

@@ -37,7 +37,34 @@ type client struct {
 	xkbFlags      uint32
 	xkbAuto       uint32
 	xkbAutoValues uint32
-	wm            *wm
+	local         *local
+}
+
+type local struct {
+	queue  []proto.Event
+	busy   bool
+	handle func(proto.Event)
+	accept func(proto.Event) bool
+}
+
+func (l *local) drain() {
+	if l.busy {
+		return
+	}
+
+	l.busy = true
+
+	for len(l.queue) > 0 {
+		ev := l.queue[0]
+		l.queue = l.queue[1:]
+		l.handle(ev)
+	}
+
+	l.busy = false
+}
+
+func (l *local) pending() bool {
+	return len(l.queue) > 0 && !l.busy
 }
 
 func bad(code uint8, value uint32) error {
@@ -60,8 +87,8 @@ func (c *client) send(ev proto.Event) {
 		return
 	}
 
-	if c.wm != nil {
-		c.wm.queue = append(c.wm.queue, ev)
+	if c.local != nil {
+		c.local.queue = append(c.local.queue, ev)
 		return
 	}
 
@@ -282,7 +309,7 @@ func (c *client) KillClient(q *proto.KillClientRequest) error {
 		return bad(proto.BadValue, q.Resource)
 	}
 
-	if o.wm != nil {
+	if o.local != nil {
 		return nil
 	}
 
