@@ -30,16 +30,37 @@ func (s *Server) offscreen(w *window, host *canvas, seen region, x, y int) bool 
 	fresh := w.store == nil || w.store.width != width || w.store.height != height
 
 	if fresh {
+		old := w.store
+		if old != nil {
+			old.refs++
+		}
+
 		s.unstore(w)
 
 		size := int64(width) * int64(height)
 		if width > maxPixmapSide || height > maxPixmapSide || size > maxPixmapPixels || s.pixels+size > maxPixels {
+			if old != nil {
+				s.unref(old)
+			}
+
 			return false
 		}
 
 		s.pixels += size
 		w.store = &pixmap{refs: 1, canvas: newCanvas(width, height, w.depth)}
 		s.stores = append(s.stores, w)
+
+		if old != nil {
+			if w.cv == &old.canvas && w.ox == int(w.border) {
+				for y := range min(height, old.height) {
+					copy(w.store.pix[y*width:][:min(width, old.width)], old.pix[y*old.width:])
+				}
+
+				w.retarget(&old.canvas, &w.store.canvas)
+			}
+
+			s.unref(old)
+		}
 	}
 
 	moved := fresh || host != w.host || x != w.sx || y != w.sy || !seen.equal(w.seen)
@@ -55,6 +76,16 @@ func (s *Server) offscreen(w *window, host *canvas, seen region, x, y int) bool 
 	w.auto = auto
 
 	return true
+}
+
+func (w *window) retarget(from, to *canvas) {
+	if w.cv == from {
+		w.cv = to
+	}
+
+	for _, child := range w.children {
+		child.retarget(from, to)
+	}
 }
 
 func (s *Server) unstore(w *window) {

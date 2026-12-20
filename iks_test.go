@@ -4486,6 +4486,27 @@ func TestComposite(t *testing.T) {
 	c.ok(&proto.ConfigureWindowRequest{Window: a, ValueMask: proto.ConfigWindowWidth, Width: 4})
 	c.event(&proto.ExposeEvent{Window: a, Width: 4, Height: 2})
 
+	c.ok(&proto.ChangeWindowAttributesRequest{Window: a, ValueMask: proto.CWBitGravity, BitGravity: proto.GravityNorthWest})
+	c.ok(&proto.PolyFillRectangleRequest{Drawable: proto.Drawable(a), Gc: g, Rectangles: []proto.Rectangle{{X: 1, Width: 2, Height: 1}}})
+	c.ok(&proto.ConfigureWindowRequest{Window: a, ValueMask: proto.ConfigWindowWidth | proto.ConfigWindowHeight, Width: 6, Height: 3})
+	c.event(&proto.ExposeEvent{Window: a, X: 4, Width: 2, Height: 2, Count: 1})
+	c.event(&proto.ExposeEvent{Window: a, Y: 2, Width: 6, Height: 1})
+	m.ok(&proto.FreePixmapRequest{Pixmap: pm})
+	m.ok(&proto.CompositeNameWindowPixmapRequest{Window: a, Pixmap: pm})
+	same(t, "contents kept over a resize", m.picture(proto.Drawable(pm), 0, 0, 8, 5, colors), ""+
+		"########\n"+
+		"#abbaaa#\n"+
+		"#aaaaaa#\n"+
+		"#aaaaaa#\n"+
+		"########")
+	c.ok(&proto.ConfigureWindowRequest{Window: a, ValueMask: proto.ConfigWindowWidth | proto.ConfigWindowHeight, Width: 4, Height: 2})
+	m.ok(&proto.FreePixmapRequest{Pixmap: pm})
+	m.ok(&proto.CompositeNameWindowPixmapRequest{Window: a, Pixmap: pm})
+	same(t, "contents kept when shrinking", m.picture(proto.Drawable(pm), 0, 0, 6, 4, colors), stored)
+	c.quiet()
+	c.ok(&proto.ChangeWindowAttributesRequest{Window: a, ValueMask: proto.CWBitGravity, BitGravity: proto.GravityBitForget})
+	c.ok(&proto.ClearAreaRequest{Window: a})
+
 	m.ok(&proto.CompositeUnredirectSubwindowsRequest{Window: root, Update: proto.CompositeRedirectManual})
 	c.event(&proto.ExposeEvent{Window: a, Width: 4, Height: 2})
 	same(t, "back on the screen", c.picture(proto.Drawable(root), 0, 0, 8, 6, colors), shown)
@@ -4643,7 +4664,9 @@ func TestDamage(t *testing.T) {
 
 	some := proto.DamageDamage(c.id())
 	c.ok(&proto.DamageCreateRequest{Damage: some, Drawable: proto.Drawable(w), Level: proto.DamageReportLevelNonEmpty})
-	c.quiet()
+	notify(proto.DamageNotifyEvent{Level: proto.DamageReportLevelNonEmpty, Drawable: proto.Drawable(w), Damage: some,
+		Area: proto.Rectangle{Width: 20, Height: 10}, Geometry: geometry})
+	c.ok(&proto.DamageSubtractRequest{Damage: some})
 
 	fill(proto.Drawable(w), 2, 2, 5, 3)
 	notify(proto.DamageNotifyEvent{Level: proto.DamageReportLevelNonEmpty, Drawable: proto.Drawable(w), Damage: some,
@@ -4712,6 +4735,8 @@ func TestDamage(t *testing.T) {
 
 	raw := proto.DamageDamage(c.id())
 	c.ok(&proto.DamageCreateRequest{Damage: raw, Drawable: proto.Drawable(w), Level: proto.DamageReportLevelRawRectangles})
+	notify(proto.DamageNotifyEvent{Level: proto.DamageReportLevelRawRectangles, Drawable: proto.Drawable(w), Damage: raw,
+		Area: proto.Rectangle{Width: 20, Height: 10}, Geometry: geometry})
 
 	for range 2 {
 		fill(proto.Drawable(w), 3, 3, 2, 2)
@@ -4730,6 +4755,8 @@ func TestDamage(t *testing.T) {
 
 	onRoot := proto.DamageDamage(c.id())
 	c.ok(&proto.DamageCreateRequest{Damage: onRoot, Drawable: proto.Drawable(root), Level: proto.DamageReportLevelRawRectangles})
+	notify(proto.DamageNotifyEvent{Level: proto.DamageReportLevelRawRectangles, Drawable: proto.Drawable(root), Damage: onRoot,
+		Area: proto.Rectangle{Width: 40, Height: 30}, Geometry: proto.Rectangle{Width: 40, Height: 30}})
 	c.ok(&proto.CompositeRedirectWindowRequest{Window: w, Update: proto.CompositeRedirectManual})
 	notify(proto.DamageNotifyEvent{Level: proto.DamageReportLevelRawRectangles, Drawable: proto.Drawable(w), Damage: raw,
 		Area: proto.Rectangle{Width: 20, Height: 10}, Geometry: geometry})

@@ -152,6 +152,10 @@ func (c *client) DamageCreate(q *proto.DamageCreateRequest) error {
 	s.damages = append(s.damages, d)
 	s.res[uint32(q.Damage)] = d
 
+	if d.win != nil {
+		s.record(d, d.win.whole.translate(-d.win.ox, -d.win.oy))
+	}
+
 	return nil
 }
 
