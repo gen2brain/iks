@@ -49,13 +49,7 @@ func (s *Server) fixRegion(id proto.XFixesRegion) (*fixRegion, error) {
 }
 
 func rectangles(list []proto.Rectangle) region {
-	var r region
-
-	for _, rc := range list {
-		r = r.union(rectRegion(rect{int(rc.X), int(rc.Y), int(rc.X) + int(rc.Width), int(rc.Y) + int(rc.Height)}))
-	}
-
-	return r
+	return wireRects(list, 0, 0)
 }
 
 func rectangle(r rect) proto.Rectangle {
@@ -254,7 +248,12 @@ func (c *client) XFixesCreateRegionFromBitmap(q *proto.XFixesCreateRegionFromBit
 		return bad(proto.BadMatch, 0)
 	}
 
-	return c.newRegion(q.Region, bitmapRegion(pm))
+	r, err := bitmapRegion(pm)
+	if err != nil {
+		return err
+	}
+
+	return c.newRegion(q.Region, r)
 }
 
 func (c *client) XFixesCreateRegionFromWindow(q *proto.XFixesCreateRegionFromWindowRequest) error {
@@ -456,13 +455,12 @@ func (c *client) XFixesSetPictureClipRegion(q *proto.XFixesSetPictureClipRegionR
 
 func (c *client) XFixesExpandRegion(q *proto.XFixesExpandRegionRequest) error {
 	return c.regions(q.Source, q.Source, q.Destination, func(a, _ region) region {
-		var out region
-
-		for _, rc := range a.rects() {
-			out = out.union(rectRegion(rect{rc.x0 - int(q.Left), rc.y0 - int(q.Top), rc.x1 + int(q.Right), rc.y1 + int(q.Bottom)}))
+		rects := a.rects()
+		for i, rc := range rects {
+			rects[i] = rect{rc.x0 - int(q.Left), rc.y0 - int(q.Top), rc.x1 + int(q.Right), rc.y1 + int(q.Bottom)}
 		}
 
-		return out
+		return unionRects(rects)
 	})
 }
 

@@ -162,9 +162,10 @@ func (s *Server) spareKey(sym proto.Keysym) (uint8, bool) {
 }
 
 func (s *Server) KeySym(sym uint32, down bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.locked("KeySym", func() { s.keySym(sym, down) })
+}
 
+func (s *Server) keySym(sym uint32, down bool) {
 	if s.closed || sym == 0 {
 		return
 	}
@@ -177,19 +178,23 @@ func (s *Server) KeySym(sym uint32, down bool) {
 		s.refreshCursor()
 	}()
 
-	code, held := kb.symDown[proto.Keysym(sym)]
-
 	if !down {
+		code, held := kb.symDown[proto.Keysym(sym)]
+
+		if !held {
+			for other, c := range kb.symDown {
+				if slices.Contains(kb.row(int(c)), proto.Keysym(sym)) {
+					sym, code, held = uint32(other), c, true
+					break
+				}
+			}
+		}
+
 		if held {
 			delete(kb.symDown, proto.Keysym(sym))
 			key(code, false)
 		}
 
-		return
-	}
-
-	if held {
-		key(code, true)
 		return
 	}
 
@@ -582,9 +587,7 @@ func (c *client) Bell(q *proto.BellRequest) error {
 		return bad(proto.BadValue, uint32(q.Percent))
 	}
 
-	if c.s.cfg.Bell != nil {
-		go c.s.cfg.Bell()
-	}
+	c.s.ring()
 
 	return nil
 }

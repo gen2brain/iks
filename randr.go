@@ -130,9 +130,10 @@ func (s *Server) rrNotify(added bool) {
 }
 
 func (s *Server) Resize(width, height int) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.locked("Resize", func() { s.resize(width, height) })
+}
 
+func (s *Server) resize(width, height int) {
 	width, height = max(1, min(width, maxScreen)), max(1, min(height, maxScreen))
 
 	if s.closed || width == int(s.root.width) && height == int(s.root.height) {

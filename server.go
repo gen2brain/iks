@@ -1,11 +1,16 @@
 package iks
 
 import (
+	"cmp"
 	"crypto/subtle"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
+	"log"
 	"net"
+	"runtime/debug"
+	"slices"
 	"sync"
 	"time"
 
@@ -13,6 +18,10 @@ import (
 )
 
 const (
+	maxScratch = 1 << 23
+	maxWindows = 1 << 16
+	maxNesting = 256
+
 	rootID     proto.Window   = 0x101
 	colormapID proto.Colormap = 0x102
 	visualID   proto.Visualid = 0x21
@@ -43,6 +52,7 @@ type Config struct {
 	Cookie    []byte
 	Bell      func()
 	Clipboard func(text string)
+	Fault     func(err error)
 	Trace     func(client int, request string, err error)
 
 	WindowManager bool
@@ -67,6 +77,10 @@ type Server struct {
 	wm          *wm
 	clip        *clipboard
 	locals      []*local
+	spare       []uint32
+	stale       bool
+	windows     int
+	bell        chan struct{}
 	xiProps     [2][]*property
 	rr          randr
 	focus       focus
@@ -96,6 +110,8 @@ func New(cfg Config) *Server {
 	if cfg.Height <= 0 {
 		cfg.Height = 768
 	}
+
+	cfg.Width, cfg.Height = min(cfg.Width, maxScreen), min(cfg.Height, maxScreen)
 
 	if cfg.DPI <= 0 {
 		cfg.DPI = 96
@@ -151,6 +167,18 @@ func New(cfg Config) *Server {
 		s.startClipboard()
 	}
 
+	if cfg.Bell != nil {
+		s.bell = make(chan struct{}, 1)
+
+		go func() {
+			for range s.bell {
+				cfg.Bell()
+			}
+		}()
+	}
+
+	s.announce()
+
 	return s
 }
 
@@ -160,6 +188,10 @@ func (s *Server) Close() {
 
 	if s.clip != nil && !s.closed {
 		close(s.clip.wake)
+	}
+
+	if s.bell != nil && !s.closed {
+		close(s.bell)
 	}
 
 	s.closed = true
@@ -212,8 +244,10 @@ func (s *Server) Serve(conn net.Conn) error {
 	err = c.read()
 
 	s.mu.Lock()
-	s.remove(c)
+	fault := s.try("the disconnect", func() { s.remove(c) })
 	s.mu.Unlock()
+
+	s.faulted(fault)
 
 	select {
 	case <-c.done:
@@ -223,10 +257,46 @@ func (s *Server) Serve(conn net.Conn) error {
 	}
 
 	if errors.Is(err, io.EOF) {
-		return nil
+		err = nil
 	}
 
-	return err
+	return errors.Join(err, fault)
+}
+
+func (s *Server) try(what string, f func()) (err error) {
+	defer func() {
+		s.announce()
+
+		if v := recover(); v != nil {
+			for _, l := range s.locals {
+				l.busy = false
+			}
+
+			err = fmt.Errorf("iks: panic in %s: %v\n%s", what, v, debug.Stack())
+		}
+	}()
+
+	f()
+
+	return nil
+}
+
+func (s *Server) faulted(err error) {
+	switch {
+	case err == nil:
+	case s.cfg.Fault != nil:
+		s.cfg.Fault(err)
+	default:
+		log.Print(err)
+	}
+}
+
+func (s *Server) locked(what string, f func()) {
+	s.mu.Lock()
+	err := s.try(what, f)
+	s.mu.Unlock()
+
+	s.faulted(err)
 }
 
 func (s *Server) refuse(conn net.Conn, order proto.Order, reason string) error {
@@ -338,6 +408,29 @@ func (s *Server) internal(slot uint32, handle func(proto.Event), accept func(pro
 	return c
 }
 
+func (s *Server) ring() {
+	if s.bell == nil || s.closed {
+		return
+	}
+
+	select {
+	case s.bell <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Server) scratch(n int) []uint32 {
+	if n > maxScratch {
+		return make([]uint32, n)
+	}
+
+	if cap(s.spare) < n {
+		s.spare = make([]uint32, n)
+	}
+
+	return s.spare[:n]
+}
+
 func (s *Server) mm(pixels int) uint16 {
 	return uint16((pixels*254 + s.cfg.DPI*5) / (s.cfg.DPI * 10))
 }
@@ -446,6 +539,8 @@ func (s *Server) release(c *client) {
 			tops = append(tops, w)
 		}
 	}
+
+	slices.SortFunc(tops, func(a, b *window) int { return cmp.Compare(a.id, b.id) })
 
 	for _, w := range tops {
 		s.destroy(w)

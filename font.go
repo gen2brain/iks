@@ -18,11 +18,34 @@ const (
 	unicodeSuffix = "-iso10646-1"
 )
 
+type glyphRun struct {
+	y, x0, x1 int
+}
+
 type glyph struct {
 	info   proto.Charinfo
 	width  int
 	height int
 	bits   []bool
+	runs   []glyphRun
+}
+
+func (g *glyph) scan() {
+	for row := range g.height {
+		start := -1
+
+		for col := 0; col <= g.width; col++ {
+			on := col < g.width && g.bits[row*g.width+col]
+
+			switch {
+			case on && start < 0:
+				start = col
+			case !on && start >= 0:
+				g.runs = append(g.runs, glyphRun{row, start, col})
+				start = -1
+			}
+		}
+	}
 }
 
 type fontProp struct {
@@ -37,7 +60,16 @@ type face struct {
 	descent     int
 	defaultChar uint16
 	glyphs      map[uint16]*glyph
+	pages       [256]*[256]*glyph
 	props       []fontProp
+}
+
+func (fc *face) at(code uint16) *glyph {
+	if page := fc.pages[code>>8]; page != nil {
+		return page[code&0xff]
+	}
+
+	return nil
 }
 
 type font struct {
@@ -150,6 +182,16 @@ func parseBDF(name string) (*face, error) {
 
 			row++
 		}
+	}
+
+	for code, g := range fc.glyphs {
+		g.scan()
+
+		if fc.pages[code>>8] == nil {
+			fc.pages[code>>8] = new([256]*glyph)
+		}
+
+		fc.pages[code>>8][code&0xff] = g
 	}
 
 	return fc, sc.Err()
@@ -314,13 +356,13 @@ func (s *Server) gcFont(g *gc) *font {
 
 func (f *font) glyph(code uint16) *glyph {
 	if code <= f.last {
-		if g := f.face.glyphs[code]; g != nil {
+		if g := f.face.at(code); g != nil {
 			return g
 		}
 	}
 
 	if f.face.defaultChar <= f.last {
-		return f.face.glyphs[f.face.defaultChar]
+		return f.face.at(f.face.defaultChar)
 	}
 
 	return nil
@@ -492,20 +534,27 @@ func (c *client) SetFontPath(q *proto.SetFontPathRequest) error {
 }
 
 func (p *painter) glyph(g *glyph, x, y int) {
-	left, top := x+int(g.info.LeftSideBearing), y-int(g.info.Ascent)
+	left, top := x+int(g.info.LeftSideBearing)+p.ox, y-int(g.info.Ascent)+p.oy
 
-	for row := range g.height {
-		start := -1
+	box := rect{left, top, left + g.width, top + g.height}
+	if box.intersect(p.bounds()).empty() {
+		return
+	}
 
-		for col := 0; col <= g.width; col++ {
-			on := col < g.width && g.bits[row*g.width+col]
+	p.touch(box)
 
-			switch {
-			case on && start < 0:
-				start = col
-			case !on && start >= 0:
-				p.span(left+start, left+col, top+row)
-				start = -1
+	var walls []int
+
+	row := -1
+
+	for _, r := range g.runs {
+		if r.y != row {
+			row, walls = r.y, p.walls(top+r.y)
+		}
+
+		for k := 0; k+1 < len(walls); k += 2 {
+			if a, b := max(walls[k], left+r.x0), min(walls[k+1], left+r.x1); a < b {
+				p.run(a, b, top+r.y)
 			}
 		}
 	}
@@ -611,7 +660,9 @@ func (s *Server) imageText(drawable proto.Drawable, gid proto.Gcontext, x, y int
 }
 
 func (c *client) ImageText8(q *proto.ImageText8Request) error {
-	codes := make([]uint16, len(q.String))
+	var buf [256]uint16
+
+	codes := buf[:min(len(q.String), len(buf))]
 	for i := range codes {
 		codes[i] = uint16(q.String[i])
 	}

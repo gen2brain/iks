@@ -91,6 +91,7 @@ type painter struct {
 	base     region
 	limit    rect
 	bounded  bool
+	hint     int
 }
 
 func (p *painter) bounds() rect {
@@ -121,6 +122,39 @@ func mod(a, n int) int {
 	return a
 }
 
+func fill32(row []uint32, v uint32) {
+	if len(row) < 32 {
+		for i := range row {
+			row[i] = v
+		}
+
+		return
+	}
+
+	row[0] = v
+
+	for n := 1; n < len(row); n *= 2 {
+		copy(row[n:], row[:n])
+	}
+}
+
+func (p *painter) walls(y int) []int {
+	bands := p.clip.bands
+
+	if p.hint < len(bands) && bands[p.hint].y0 <= y && y < bands[p.hint].y1 {
+		return bands[p.hint].walls
+	}
+
+	i, found := p.clip.find(y)
+	if !found {
+		return nil
+	}
+
+	p.hint = i
+
+	return bands[i].walls
+}
+
 func (p *painter) run(x0, x1, y int) {
 	row := p.dst.pix[y*p.dst.width+x0 : y*p.dst.width+x1]
 	style := p.style
@@ -132,10 +166,7 @@ func (p *painter) run(x0, x1, y int) {
 	switch style {
 	case proto.FillStyleSolid:
 		if p.function == proto.GXCopy && p.planes == depthMask(p.dst.depth) {
-			fg := p.fg & p.planes
-			for i := range row {
-				row[i] = fg
-			}
+			fill32(row, p.fg&p.planes)
 
 			return
 		}
@@ -204,7 +235,7 @@ func (p *painter) fill(r rect) {
 func (p *painter) span(x0, x1, y int) {
 	x0, x1, y = x0+p.ox, x1+p.ox, y+p.oy
 	p.touch(rect{x0, y, x1, y + 1})
-	walls := p.clip.row(y)
+	walls := p.walls(y)
 
 	for k := 0; k+1 < len(walls); k += 2 {
 		if a, b := max(walls[k], x0), min(walls[k+1], x1); a < b {

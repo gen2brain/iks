@@ -2,6 +2,8 @@ package iks
 
 import (
 	"slices"
+
+	"github.com/gen2brain/iks/internal/proto"
 )
 
 type rect struct {
@@ -29,6 +31,29 @@ func rectRegion(r rect) region {
 	}
 
 	return region{[]band{{r.y0, r.y1, []int{r.x0, r.x1}}}}
+}
+
+func unionRects(rects []rect) region {
+	switch len(rects) {
+	case 0:
+		return region{}
+	case 1:
+		return rectRegion(rects[0])
+	}
+
+	half := len(rects) / 2
+
+	return unionRects(rects[:half]).union(unionRects(rects[half:]))
+}
+
+func wireRects(list []proto.Rectangle, dx, dy int) region {
+	rects := make([]rect, len(list))
+	for i, rc := range list {
+		x, y := int(rc.X)+dx, int(rc.Y)+dy
+		rects[i] = rect{x, y, x + int(rc.Width), y + int(rc.Height)}
+	}
+
+	return unionRects(rects)
 }
 
 func (r region) empty() bool { return len(r.bands) == 0 }
@@ -214,8 +239,8 @@ func (r region) bounds() rect {
 	return b
 }
 
-func (r region) row(y int) []int {
-	i, found := slices.BinarySearchFunc(r.bands, y, func(bd band, y int) int {
+func (r region) find(y int) (int, bool) {
+	return slices.BinarySearchFunc(r.bands, y, func(bd band, y int) int {
 		switch {
 		case bd.y1 <= y:
 			return -1
@@ -225,6 +250,10 @@ func (r region) row(y int) []int {
 
 		return 0
 	})
+}
+
+func (r region) row(y int) []int {
+	i, found := r.find(y)
 	if !found {
 		return nil
 	}

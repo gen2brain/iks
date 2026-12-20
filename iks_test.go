@@ -17,7 +17,7 @@ import (
 )
 
 type testClient struct {
-	t      *testing.T
+	t      testing.TB
 	conn   net.Conn
 	order  proto.Order
 	seq    uint16
@@ -26,7 +26,7 @@ type testClient struct {
 	events [][]byte
 }
 
-func dial(t *testing.T, s *Server, order proto.Order, cookie []byte) *testClient {
+func dial(t testing.TB, s *Server, order proto.Order, cookie []byte) *testClient {
 	t.Helper()
 
 	c, err := connect(t, s, order, cookie)
@@ -37,7 +37,7 @@ func dial(t *testing.T, s *Server, order proto.Order, cookie []byte) *testClient
 	return c
 }
 
-func connect(t *testing.T, s *Server, order proto.Order, cookie []byte) (*testClient, error) {
+func connect(t testing.TB, s *Server, order proto.Order, cookie []byte) (*testClient, error) {
 	t.Helper()
 
 	local, remote := net.Pipe()
@@ -3855,4 +3855,253 @@ func TestKeySym(t *testing.T) {
 	s.KeySym(0x1ae, false)
 	release(254, 0)
 	c.quiet()
+}
+
+func TestFault(t *testing.T) {
+	faults := make(chan error, 8)
+	s := New(Config{Width: 100, Height: 100, Fault: func(err error) { faults <- err }})
+
+	fault := func(what string) {
+		t.Helper()
+
+		select {
+		case err := <-faults:
+			if !strings.Contains(err.Error(), "iks: panic in "+what+": broken") || !strings.Contains(err.Error(), "iks_test.go") {
+				t.Fatalf("fault %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("no fault reported")
+		}
+	}
+
+	s.mu.Lock()
+	broken := s.internal(200, func(proto.Event) { panic("broken") }, func(proto.Event) bool { return true })
+	trap := proto.Window(broken.base | 1)
+	broken.CreateWindow(&proto.CreateWindowRequest{
+		Wid: trap, Parent: rootID, X: 50, Y: 50, Width: 10, Height: 10, Class: proto.WindowClassInputOutput,
+		ValueMask: proto.CWEventMask, EventMask: proto.EventMaskStructureNotify | proto.EventMaskPointerMotion,
+	})
+	broken.MapWindow(&proto.MapWindowRequest{Window: trap})
+	broken.local.queue = nil
+	s.settle()
+	s.mu.Unlock()
+
+	c := dial(t, s, binary.LittleEndian, nil)
+	other := dial(t, s, binary.LittleEndian, nil)
+	root := c.setup.Roots[0].Root
+
+	w := other.window(root, 0, 0, 20, 20, proto.EventMaskPointerMotion)
+	other.ok(&proto.MapWindowRequest{Window: w})
+	other.sync()
+
+	c.send(&proto.ConfigureWindowRequest{Window: trap, ValueMask: proto.ConfigWindowWidth, Width: 12})
+	fault("ConfigureWindow")
+
+	c.conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+
+	if _, err := io.ReadAll(c.conn); err != nil {
+		t.Fatalf("the connection of the faulting client: %v", err)
+	}
+
+	var geometry proto.GetGeometryReply
+
+	other.reply(&proto.GetGeometryRequest{Drawable: proto.Drawable(trap)}, &geometry)
+	if geometry.Width != 12 {
+		t.Fatalf("width %d", geometry.Width)
+	}
+
+	s.Motion(55, 55)
+	fault("input")
+
+	s.Motion(5, 5)
+	other.input(&proto.MotionNotifyEvent{Root: root, Event: w, RootX: 5, RootY: 5, EventX: 5, EventY: 5, SameScreen: true})
+
+	again := dial(t, s, binary.LittleEndian, nil)
+	again.sync()
+}
+
+func BenchmarkDrawing(b *testing.B) {
+	s := New(Config{Width: 800, Height: 600})
+	c := dial(b, s, binary.LittleEndian, nil)
+	root := c.setup.Roots[0].Root
+
+	w := c.window(root, 0, 0, 800, 600, 0)
+	c.ok(&proto.MapWindowRequest{Window: w})
+
+	d := proto.Drawable(w)
+	fixed := proto.Font(c.id())
+	c.ok(&proto.OpenFontRequest{Fid: fixed, Name: "fixed"})
+	g := c.gc(d, proto.GCForeground|proto.GCBackground|proto.GCFont, proto.CreateGCRequest{Foreground: 0xffffff, Background: 0x202020, Font: fixed})
+	c.sync()
+
+	line := strings.Repeat("The quick brown fox jumps over the lazy dog. ", 3)[:120]
+	image := make([]byte, 200*200*4)
+
+	run := func(name string, q func(i int) proto.Request) {
+		b.Run(name, func(b *testing.B) {
+			c.t = b
+			b.ReportAllocs()
+
+			for i := range b.N {
+				c.send(q(i))
+
+				if i%64 == 63 {
+					c.sync()
+				}
+			}
+
+			c.sync()
+		})
+	}
+
+	run("ImageText8", func(i int) proto.Request {
+		return &proto.ImageText8Request{Drawable: d, Gc: g, X: 4, Y: int16(13 + i%40*13), String: line}
+	})
+	run("PolyFillRectangle", func(i int) proto.Request {
+		return &proto.PolyFillRectangleRequest{Drawable: d, Gc: g, Rectangles: []proto.Rectangle{{X: int16(i % 300), Y: int16(i % 200), Width: 300, Height: 200}}}
+	})
+	run("CopyArea", func(i int) proto.Request {
+		return &proto.CopyAreaRequest{SrcDrawable: d, DstDrawable: d, Gc: g, SrcY: 13, Width: 800, Height: 587}
+	})
+	run("PutImage", func(i int) proto.Request {
+		return &proto.PutImageRequest{Format: proto.ImageFormatZPixmap, Drawable: d, Gc: g, Width: 200, Height: 200, DstX: int16(i % 500), DstY: int16(i % 300), Depth: 24, Data: image}
+	})
+	run("PolySegment", func(i int) proto.Request {
+		return &proto.PolySegmentRequest{Drawable: d, Gc: g, Segments: []proto.Segment{{X1: 0, Y1: int16(i % 600), X2: 799, Y2: int16(599 - i%600)}}}
+	})
+}
+
+func TestHardening(t *testing.T) {
+	s := New(Config{Width: 100, Height: 100})
+	c := dial(t, s, binary.LittleEndian, nil)
+	root := c.setup.Roots[0].Root
+
+	pixels := func() int64 {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+
+		return s.pixels
+	}
+
+	base := pixels()
+	pm := proto.Pixmap(c.id())
+	c.ok(&proto.CreatePixmapRequest{Depth: 24, Pid: pm, Drawable: proto.Drawable(root), Width: 64, Height: 64})
+	g := c.gc(proto.Drawable(root), proto.GCTile, proto.CreateGCRequest{Tile: pm})
+	w := c.window(root, 0, 0, 10, 10, 0)
+	c.ok(&proto.ChangeWindowAttributesRequest{Window: w, ValueMask: proto.CWBackPixmap, BackgroundPixmap: pm})
+	c.ok(&proto.FreePixmapRequest{Pixmap: pm})
+	c.sync()
+
+	if got := pixels(); got != base+64*64 {
+		t.Fatalf("pixels %d with the pixmap held by a GC and a window, want %d", got, base+64*64)
+	}
+
+	c.ok(&proto.FreeGCRequest{Gc: g})
+	c.sync()
+
+	if got := pixels(); got != base+64*64 {
+		t.Fatalf("pixels %d with the pixmap held by a window", got)
+	}
+
+	c.ok(&proto.DestroyWindowRequest{Window: w})
+	c.sync()
+
+	if got := pixels(); got != base {
+		t.Fatalf("pixels %d after the last holder went, want %d", got, base)
+	}
+
+	c.ok(&proto.ShapeRectanglesRequest{Operation: proto.ShapeSOSet, DestinationKind: proto.ShapeSKBounding, DestinationWindow: root})
+	c.fail(&proto.ShapeRectanglesRequest{Operation: 9, DestinationKind: proto.ShapeSKBounding, DestinationWindow: root}, proto.BadValue)
+	c.sync()
+
+	s.mu.Lock()
+	shaped := s.root.shape[proto.ShapeSKBounding] != nil
+	s.mu.Unlock()
+
+	if shaped {
+		t.Fatal("the root window took a shape")
+	}
+
+	parent, above := root, root
+
+	for range maxNesting {
+		parent, above = c.window(parent, 0, 0, 10, 10, 0), parent
+	}
+
+	c.fail(&proto.CreateWindowRequest{Wid: proto.Window(c.id()), Parent: parent, Width: 1, Height: 1, Class: proto.WindowClassInputOutput}, proto.BadAlloc)
+
+	side := c.window(root, 0, 0, 10, 10, 0)
+	inner := c.window(side, 0, 0, 10, 10, 0)
+	c.fail(&proto.ReparentWindowRequest{Window: side, Parent: parent}, proto.BadAlloc)
+	c.fail(&proto.ReparentWindowRequest{Window: inner, Parent: parent}, proto.BadAlloc)
+	c.ok(&proto.ReparentWindowRequest{Window: inner, Parent: above})
+	c.sync()
+
+	var many, one []rect
+
+	for i := range 300 {
+		many = append(many, rect{i * 7 % 50, i * 13 % 60, i*7%50 + 1 + i%9, i*13%60 + 1 + i%5})
+	}
+
+	var slow region
+	for _, r := range many {
+		slow = slow.union(rectRegion(r))
+	}
+
+	if got := unionRects(many); !slices.EqualFunc(got.rects(), slow.rects(), func(a, b rect) bool { return a == b }) {
+		t.Fatal("unionRects differs from the union of its rectangles")
+	}
+
+	if !unionRects(one).empty() {
+		t.Fatal("unionRects of nothing")
+	}
+
+	keys := c.window(root, 0, 0, 50, 50, proto.EventMaskKeyPress|proto.EventMaskKeyRelease)
+	c.ok(&proto.MapWindowRequest{Window: keys})
+	c.ok(&proto.SetInputFocusRequest{Focus: keys})
+	c.sync()
+
+	s.KeySym('a', true)
+	c.input(&proto.KeyPressEvent{Detail: 38, Root: root, Event: keys, SameScreen: true})
+	s.KeySym(0xffe1, true)
+	c.input(&proto.KeyPressEvent{Detail: 50, Root: root, Event: keys, SameScreen: true})
+	s.KeySym('A', false)
+	c.input(&proto.KeyReleaseEvent{Detail: 38, Root: root, Event: keys, State: proto.ModMaskShift, SameScreen: true})
+	s.KeySym(0xffe1, false)
+	c.input(&proto.KeyReleaseEvent{Detail: 50, Root: root, Event: keys, State: proto.ModMaskShift, SameScreen: true})
+
+	s.KeySym('A', true)
+	c.input(&proto.KeyPressEvent{Detail: 50, Root: root, Event: keys, SameScreen: true})
+	c.input(&proto.KeyPressEvent{Detail: 38, Root: root, Event: keys, State: proto.ModMaskShift, SameScreen: true})
+	c.input(&proto.KeyReleaseEvent{Detail: 50, Root: root, Event: keys, State: proto.ModMaskShift, SameScreen: true})
+	s.KeySym('A', true)
+	c.input(&proto.KeyPressEvent{Detail: 50, Root: root, Event: keys, SameScreen: true})
+	c.input(&proto.KeyPressEvent{Detail: 38, Root: root, Event: keys, State: proto.ModMaskShift, SameScreen: true})
+	c.input(&proto.KeyReleaseEvent{Detail: 50, Root: root, Event: keys, State: proto.ModMaskShift, SameScreen: true})
+	s.KeySym('A', false)
+	c.input(&proto.KeyReleaseEvent{Detail: 38, Root: root, Event: keys, SameScreen: true})
+
+	s.SetClipboard("host")
+	c.sync()
+
+	s.mu.Lock()
+	bridge, held, clip := s.clip.window, s.clip.property, s.clip.selection
+	s.mu.Unlock()
+
+	c.ok(&proto.ChangePropertyRequest{Window: bridge, Property: held, Type: proto.AtomSTRING, Format: 8, DataLen: 4, Data: []byte("evil")})
+
+	note := proto.NewWriter(binary.LittleEndian)
+	(&proto.SelectionNotifyEvent{Requestor: bridge, Selection: clip, Property: held}).Encode(note, 0)
+
+	forged := &proto.SendEventRequest{Destination: bridge}
+	copy(forged.Event[:], note.B)
+	c.ok(forged)
+	c.sync()
+
+	var kept proto.GetPropertyReply
+
+	c.reply(&proto.GetPropertyRequest{Window: bridge, Property: held, Type: proto.GetPropertyTypeAny, LongLength: 10}, &kept)
+	if string(kept.Value) != "evil" {
+		t.Fatalf("the bridge read a property nobody asked for: %q", kept.Value)
+	}
 }

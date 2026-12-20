@@ -10,6 +10,7 @@ const (
 	maxPixmapSide   = 32767
 	maxPixmapPixels = 1 << 26
 	maxPixels       = 1 << 28
+	maxWalls        = 1 << 22
 )
 
 type gc struct {
@@ -64,8 +65,10 @@ func (s *Server) drawable(id proto.Drawable) (*canvas, *window, error) {
 	return nil, nil, bad(proto.BadDrawable, uint32(id))
 }
 
-func bitmapRegion(p *pixmap) region {
+func bitmapRegion(p *pixmap) (region, error) {
 	var out region
+
+	total := 0
 
 	for y := range p.height {
 		var walls []int
@@ -84,10 +87,14 @@ func bitmapRegion(p *pixmap) region {
 			walls = append(walls, p.width)
 		}
 
+		if total += len(walls); total > maxWalls {
+			return region{}, bad(proto.BadAlloc, 0)
+		}
+
 		out.addRow(y, walls)
 	}
 
-	return out
+	return out, nil
 }
 
 func (s *Server) setGC(g *gc, q *proto.ChangeGCRequest) error {
@@ -127,6 +134,8 @@ func (s *Server) setGC(g *gc, q *proto.ChangeGCRequest) error {
 
 	var tile, stipple, clipMask *pixmap
 
+	var clipRegion region
+
 	var err error
 
 	if mask&proto.GCTile != 0 {
@@ -156,6 +165,10 @@ func (s *Server) setGC(g *gc, q *proto.ChangeGCRequest) error {
 
 		if clipMask.depth != 1 {
 			return bad(proto.BadMatch, 0)
+		}
+
+		if clipRegion, err = bitmapRegion(clipMask); err != nil {
+			return err
 		}
 	}
 
@@ -208,11 +221,11 @@ func (s *Server) setGC(g *gc, q *proto.ChangeGCRequest) error {
 	}
 
 	if mask&proto.GCTile != 0 {
-		g.tile = tile
+		s.hold(&g.tile, tile)
 	}
 
 	if mask&proto.GCStipple != 0 {
-		g.stipple = stipple
+		s.hold(&g.stipple, stipple)
 	}
 
 	if mask&proto.GCTileStippleOriginX != 0 {
@@ -247,8 +260,7 @@ func (s *Server) setGC(g *gc, q *proto.ChangeGCRequest) error {
 		g.clip = nil
 
 		if clipMask != nil {
-			r := bitmapRegion(clipMask)
-			g.clip = &r
+			g.clip = &clipRegion
 		}
 	}
 
@@ -388,11 +400,11 @@ func (c *client) CopyGC(q *proto.CopyGCRequest) error {
 	}
 
 	if mask&proto.GCTile != 0 {
-		dst.tile = src.tile
+		c.s.hold(&dst.tile, src.tile)
 	}
 
 	if mask&proto.GCStipple != 0 {
-		dst.stipple = src.stipple
+		c.s.hold(&dst.stipple, src.stipple)
 	}
 
 	if mask&proto.GCTileStippleOriginX != 0 {
@@ -472,12 +484,7 @@ func (c *client) SetClipRectangles(q *proto.SetClipRectanglesRequest) error {
 		return bad(proto.BadValue, uint32(q.Ordering))
 	}
 
-	var r region
-
-	for _, rc := range q.Rectangles {
-		r = r.union(rectRegion(rect{int(rc.X), int(rc.Y), int(rc.X) + int(rc.Width), int(rc.Y) + int(rc.Height)}))
-	}
-
+	r := wireRects(q.Rectangles, 0, 0)
 	g.clip = &r
 	g.clipX, g.clipY = int(q.ClipXOrigin), int(q.ClipYOrigin)
 
@@ -489,7 +496,7 @@ func (c *client) FreeGC(q *proto.FreeGCRequest) error {
 		return err
 	}
 
-	delete(c.s.res, uint32(q.Gc))
+	c.s.drop(uint32(q.Gc))
 
 	return nil
 }
@@ -536,6 +543,18 @@ func (c *client) FreePixmap(q *proto.FreePixmapRequest) error {
 
 var pixmapDepths = []uint8{1, 4, 8, 24, 32}
 
+func (s *Server) hold(dst **pixmap, p *pixmap) {
+	if p != nil {
+		p.refs++
+	}
+
+	if *dst != nil {
+		s.unref(*dst)
+	}
+
+	*dst = p
+}
+
 func (s *Server) unref(p *pixmap) {
 	if p.refs--; p.refs == 0 {
 		s.pixels -= int64(len(p.pix))
@@ -546,6 +565,9 @@ func (s *Server) drop(id uint32) {
 	switch r := s.res[id].(type) {
 	case *pixmap:
 		s.unref(r)
+	case *gc:
+		s.hold(&r.tile, nil)
+		s.hold(&r.stipple, nil)
 	case *picture:
 		s.freePicture(r)
 	case *glyphSet:

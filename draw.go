@@ -520,13 +520,13 @@ func (s *Server) copy(c *client, opcode uint8, srcID, dstID proto.Drawable, gid 
 	offX, offY := from.x0-to.x0, from.y0-to.y0
 
 	shift := have.intersect(rectRegion(from)).translate(-offX, -offY)
-	missing := p.base.intersect(rectRegion(to)).subtract(shift)
+	missing := p.clip.intersect(rectRegion(to)).subtract(shift)
 
 	p.clip, p.bounded = p.clip.intersect(shift), false
 
 	if need := p.bounds(); !need.empty() {
 		stride := need.x1 - need.x0
-		buf := make([]uint32, stride*(need.y1-need.y0))
+		buf := s.scratch(stride * (need.y1 - need.y0))
 		fg, bg := g.fg&depthMask(p.dst.depth), g.bg&depthMask(p.dst.depth)
 
 		for _, rc := range shift.intersect(rectRegion(need)).rects() {

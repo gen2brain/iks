@@ -171,7 +171,11 @@ func (s *Server) changePicture(pic *picture, q *proto.RenderChangePictureRequest
 				return bad(proto.BadMatch, 0)
 			}
 
-			r := bitmapRegion(pm)
+			r, err := bitmapRegion(pm)
+			if err != nil {
+				return err
+			}
+
 			pic.clip = &r
 		}
 	}
@@ -272,11 +276,7 @@ func (c *client) RenderSetPictureClipRectangles(q *proto.RenderSetPictureClipRec
 		return err
 	}
 
-	var r region
-
-	for _, rc := range q.Rectangles {
-		r = r.union(rectRegion(rect{int(rc.X), int(rc.Y), int(rc.X) + int(rc.Width), int(rc.Y) + int(rc.Height)}))
-	}
+	r := wireRects(q.Rectangles, 0, 0)
 
 	pic.clip, pic.clipX, pic.clipY = &r, int(q.ClipXOrigin), int(q.ClipYOrigin)
 

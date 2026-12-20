@@ -3,6 +3,8 @@ package iks
 import (
 	"encoding/binary"
 	"slices"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/gen2brain/iks/internal/proto"
 )
@@ -10,6 +12,7 @@ import (
 const (
 	clipSlot  = maxClients - 2
 	clipLimit = 64 << 20
+	clipPairs = 16
 )
 
 type clipboard struct {
@@ -19,6 +22,7 @@ type clipboard struct {
 	text   string
 	time   proto.Timestamp
 	target proto.Atom
+	asked  bool
 	incr   bool
 	data   []byte
 	out    []string
@@ -43,7 +47,9 @@ func (s *Server) startClipboard() {
 	s.clip = cb
 	cb.create()
 
-	go cb.deliver()
+	if s.cfg.Clipboard != nil {
+		go cb.deliver()
+	}
 }
 
 func (cb *clipboard) create() {
@@ -73,9 +79,10 @@ func (cb *clipboard) deliver() {
 }
 
 func (s *Server) SetClipboard(text string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.locked("SetClipboard", func() { s.setClipboard(text) })
+}
 
+func (s *Server) setClipboard(text string) {
 	if s.closed {
 		return
 	}
@@ -100,10 +107,12 @@ func (cb *clipboard) owned(selection proto.Atom, sel *selection) {
 }
 
 func (cb *clipboard) request(target proto.Atom) {
-	cb.target, cb.incr, cb.data = target, false, nil
+	cb.target, cb.asked, cb.incr, cb.data = target, true, false, nil
 	cb.create()
 	cb.c.DeleteProperty(&proto.DeletePropertyRequest{Window: cb.window, Property: cb.property})
-	cb.c.ConvertSelection(&proto.ConvertSelectionRequest{Requestor: cb.window, Selection: cb.selection, Target: target, Property: cb.property})
+	cb.c.ConvertSelection(&proto.ConvertSelectionRequest{
+		Requestor: cb.window, Selection: cb.selection, Target: target, Property: cb.property, Time: cb.s.now(),
+	})
 }
 
 func (cb *clipboard) handle(ev proto.Event) {
@@ -112,11 +121,13 @@ func (cb *clipboard) handle(ev proto.Event) {
 		cb.serve(ev)
 	case *proto.SelectionNotifyEvent:
 		switch {
-		case ev.Requestor != cb.window || ev.Selection != cb.selection || ev.Target != cb.target:
+		case !cb.asked || cb.incr || ev.Requestor != cb.window || ev.Selection != cb.selection || ev.Target != cb.target:
 		case ev.Property == cb.property:
 			cb.read()
 		case ev.Target == cb.utf8:
 			cb.request(proto.AtomSTRING)
+		default:
+			cb.asked = false
 		}
 	case *proto.PropertyNotifyEvent:
 		if cb.incr && ev.Window == cb.window && ev.Atom == cb.property && ev.State == proto.PropertyNewValue {
@@ -132,17 +143,17 @@ func (cb *clipboard) read() {
 
 	switch {
 	case err != nil || reply.BytesAfter != 0:
-		cb.incr, cb.data = false, nil
+		cb.asked, cb.incr, cb.data = false, false, nil
 	case reply.Type == cb.incrType && !cb.incr:
 		cb.incr = true
 	case reply.Format != 8:
-		cb.incr, cb.data = false, nil
+		cb.asked, cb.incr, cb.data = false, false, nil
 	case !cb.incr:
 		cb.finish(reply.Value)
 	case len(reply.Value) == 0:
 		cb.finish(cb.data)
 	case len(cb.data)+len(reply.Value) > clipLimit:
-		cb.incr, cb.data = false, nil
+		cb.asked, cb.incr, cb.data = false, false, nil
 	default:
 		cb.data = append(cb.data, reply.Value...)
 	}
@@ -152,21 +163,22 @@ func (cb *clipboard) finish(data []byte) {
 	text := string(data)
 
 	if cb.target == proto.AtomSTRING {
-		runes := make([]rune, len(data))
-		for i, b := range data {
-			runes[i] = rune(b)
+		wide := make([]byte, 0, len(data))
+		for _, b := range data {
+			wide = utf8.AppendRune(wide, rune(b))
 		}
 
-		text = string(runes)
+		text = string(wide)
 	}
 
-	cb.incr, cb.data = false, nil
+	text = strings.TrimRight(strings.ToValidUTF8(text, string(utf8.RuneError)), "\x00")
+	cb.asked, cb.incr, cb.data = false, false, nil
 
-	if cb.s.closed {
+	if cb.s.closed || cb.s.cfg.Clipboard == nil {
 		return
 	}
 
-	cb.out = append(cb.out, text)
+	cb.out = append(cb.out[:0], text)
 
 	select {
 	case cb.wake <- struct{}{}:
@@ -243,8 +255,8 @@ func (cb *clipboard) serve(ev *proto.SelectionRequestEvent) {
 }
 
 func (cb *clipboard) many(requestor proto.Window, property proto.Atom) bool {
-	reply, err := cb.c.GetProperty(&proto.GetPropertyRequest{Window: requestor, Property: property, Type: cb.pair, LongLength: 1 << 16})
-	if err != nil || reply.Format != 32 || reply.Type != cb.pair || len(reply.Value)%8 != 0 {
+	reply, err := cb.c.GetProperty(&proto.GetPropertyRequest{Window: requestor, Property: property, Type: cb.pair, LongLength: 2 * clipPairs})
+	if err != nil || reply.Format != 32 || reply.Type != cb.pair || len(reply.Value)%8 != 0 || reply.BytesAfter != 0 {
 		return false
 	}
 

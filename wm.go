@@ -999,7 +999,7 @@ func (m *wm) clientMessage(ev *proto.ClientMessageEvent) {
 		switch {
 		case v[2] == 11:
 			m.end()
-		case int(v[2]) < len(moveResizeEdges) && m.drag.f == nil && !f.fullscreen && !f.maximized:
+		case v[2] < uint32(len(moveResizeEdges)) && m.drag.f == nil && !f.fullscreen && !f.maximized:
 			part := partEdge
 			if moveResizeEdges[v[2]] == edgeMove {
 				part = partTitle

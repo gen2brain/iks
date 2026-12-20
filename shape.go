@@ -65,6 +65,14 @@ func (s *Server) shapeTarget(id proto.Window, kind proto.ShapeKind) (*window, er
 }
 
 func (s *Server) setShape(w *window, kind proto.ShapeKind, op proto.ShapeOp, src *region) error {
+	if op > proto.ShapeSOInvert {
+		return bad(proto.BadValue, uint32(op))
+	}
+
+	if w.parent == nil {
+		return nil
+	}
+
 	dst := w.shape[kind]
 
 	switch op {
@@ -138,12 +146,7 @@ func (c *client) ShapeRectangles(q *proto.ShapeRectanglesRequest) error {
 		return bad(proto.BadValue, uint32(q.Ordering))
 	}
 
-	var src region
-
-	for _, rc := range q.Rectangles {
-		x, y := int(rc.X)+int(q.XOffset), int(rc.Y)+int(q.YOffset)
-		src = src.union(rectRegion(rect{x, y, x + int(rc.Width), y + int(rc.Height)}))
-	}
+	src := wireRects(q.Rectangles, int(q.XOffset), int(q.YOffset))
 
 	return c.s.setShape(w, q.DestinationKind, q.Operation, &src)
 }
@@ -169,7 +172,12 @@ func (c *client) ShapeMask(q *proto.ShapeMaskRequest) error {
 		return bad(proto.BadMatch, 0)
 	}
 
-	src := bitmapRegion(pm).translate(int(q.XOffset), int(q.YOffset))
+	src, err := bitmapRegion(pm)
+	if err != nil {
+		return err
+	}
+
+	src = src.translate(int(q.XOffset), int(q.YOffset))
 
 	return s.setShape(w, q.DestinationKind, q.Operation, &src)
 }

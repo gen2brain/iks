@@ -246,6 +246,11 @@ func (c *client) SendEvent(q *proto.SendEventRequest) error {
 			return
 		}
 
+		if len(o.w.B) > maxPending {
+			o.conn.Close()
+			return
+		}
+
 		start := len(o.w.B)
 
 		if o.order == c.order {

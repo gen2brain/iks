@@ -83,6 +83,10 @@ func (c *client) CreateCursor(q *proto.CreateCursorRequest) error {
 		return bad(proto.BadMatch, 0)
 	}
 
+	if src.width > maxCursorSide || src.height > maxCursorSide {
+		return bad(proto.BadAlloc, 0)
+	}
+
 	cu := &cursor{
 		id: q.Cid, width: src.width, height: src.height, hotX: int(q.X), hotY: int(q.Y),
 		source: make([]bool, len(src.pix)), mask: make([]bool, len(src.pix)),

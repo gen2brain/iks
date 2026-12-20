@@ -333,28 +333,28 @@ func (s *Server) setAttributes(c *client, w *window, q *proto.ChangeWindowAttrib
 	if mask&proto.CWBackPixmap != 0 {
 		switch {
 		case back != nil:
-			a.back = background{kind: backPixmap, tile: back}
+			s.paintWith(&a.back, background{kind: backPixmap, tile: back})
 		case q.BackgroundPixmap == proto.BackPixmapParentRelative:
-			a.back = background{kind: backParentRelative}
+			s.paintWith(&a.back, background{kind: backParentRelative})
 		default:
-			a.back = background{}
+			s.paintWith(&a.back, background{})
 		}
 	}
 
 	if mask&proto.CWBackPixel != 0 {
-		a.back = background{kind: backPixel, pixel: q.BackgroundPixel}
+		s.paintWith(&a.back, background{kind: backPixel, pixel: q.BackgroundPixel})
 	}
 
 	if mask&proto.CWBorderPixmap != 0 {
 		if border != nil {
-			a.border = background{kind: backPixmap, tile: border}
+			s.paintWith(&a.border, background{kind: backPixmap, tile: border})
 		} else if w.parent != nil {
-			a.border = w.parent.attr.border
+			s.paintWith(&a.border, w.parent.attr.border)
 		}
 	}
 
 	if mask&proto.CWBorderPixel != 0 {
-		a.border = background{kind: backPixel, pixel: q.BorderPixel}
+		s.paintWith(&a.border, background{kind: backPixel, pixel: q.BorderPixel})
 	}
 
 	if mask&proto.CWBitGravity != 0 {
@@ -416,6 +416,10 @@ func (c *client) CreateWindow(q *proto.CreateWindowRequest) error {
 		return err
 	}
 
+	if s.windows >= maxWindows || parent.level() >= maxNesting {
+		return bad(proto.BadAlloc, 0)
+	}
+
 	class := q.Class
 	if class == proto.WindowClassCopyFromParent {
 		class = parent.class
@@ -467,7 +471,7 @@ func (c *client) CreateWindow(q *proto.CreateWindowRequest) error {
 		attr:   defaultAttributes(),
 	}
 	w.attr.colormap = parent.attr.colormap
-	w.attr.border = parent.attr.border
+	s.paintWith(&w.attr.border, parent.attr.border)
 	w.visibility = visibilityNone
 
 	err = s.setAttributes(c, w, &proto.ChangeWindowAttributesRequest{
@@ -490,11 +494,15 @@ func (c *client) CreateWindow(q *proto.CreateWindowRequest) error {
 		Cursor:             q.Cursor,
 	})
 	if err != nil {
+		s.paintWith(&w.attr.back, background{})
+		s.paintWith(&w.attr.border, background{})
+
 		return err
 	}
 
 	parent.children = append(parent.children, w)
 	s.res[uint32(w.id)] = w
+	s.windows++
 
 	parent.send(proto.EventMaskSubstructureNotify, &proto.CreateNotifyEvent{
 		Parent: parent.id, Window: w.id, X: w.x, Y: w.y, Width: w.width, Height: w.height, BorderWidth: w.border,
@@ -598,8 +606,11 @@ func (s *Server) destroyTree(w *window) {
 	w.parent.children = slices.DeleteFunc(w.parent.children, func(o *window) bool { return o == w })
 	w.dead, w.mapped = true, false
 	w.selects, w.props = nil, nil
+	s.paintWith(&w.attr.back, background{})
+	s.paintWith(&w.attr.border, background{})
 	s.rr.selectors = slices.DeleteFunc(s.rr.selectors, func(sel rrSelect) bool { return sel.window == w.id })
 	s.dirty = true
+	s.windows--
 	delete(s.res, uint32(w.id))
 }
 
@@ -707,6 +718,26 @@ func (s *Server) reparent(c *client, w, parent *window, x, y int16) {
 	}
 }
 
+func (w *window) level() int {
+	n := 0
+
+	for p := w.parent; p != nil; p = p.parent {
+		n++
+	}
+
+	return n
+}
+
+func (w *window) nesting() int {
+	n := 0
+
+	for _, child := range w.children {
+		n = max(n, child.nesting()+1)
+	}
+
+	return n
+}
+
 func (c *client) ReparentWindow(q *proto.ReparentWindowRequest) error {
 	s := c.s
 
@@ -726,6 +757,10 @@ func (c *client) ReparentWindow(q *proto.ReparentWindowRequest) error {
 
 	if parent.class == proto.WindowClassInputOnly && w.class != proto.WindowClassInputOnly {
 		return bad(proto.BadMatch, 0)
+	}
+
+	if parent.level()+1+w.nesting() > maxNesting {
+		return bad(proto.BadAlloc, 0)
 	}
 
 	s.reparent(c, w, parent, q.X, q.Y)

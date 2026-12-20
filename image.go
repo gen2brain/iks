@@ -61,7 +61,7 @@ func (c *client) PutImage(q *proto.PutImageRequest) error {
 	}
 
 	cols, rows := need.x1-need.x0, need.y1-need.y0
-	buf := make([]uint32, cols*rows)
+	buf := c.s.scratch(cols * rows)
 	fg, bg := g.fg&mask, g.bg&mask
 
 	for y := range rows {
@@ -85,6 +85,8 @@ func (c *client) PutImage(q *proto.PutImageRequest) error {
 
 			continue
 		}
+
+		clear(out)
 
 		for n := range planes {
 			line := q.Data[(n*height+sy)*stride:]

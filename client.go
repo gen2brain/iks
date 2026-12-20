@@ -195,32 +195,42 @@ func (c *client) read() error {
 
 		var err error
 
-		if opcode >= 128 {
-			err = c.extension(opcode, data, r)
-		} else {
-			err = proto.Dispatch(c, opcode, data, r, c.w, uint16(c.seq))
-		}
+		fault := s.try(requestName(opcode, data), func() {
+			if opcode >= 128 {
+				err = c.extension(opcode, data, r)
+			} else {
+				err = proto.Dispatch(c, opcode, data, r, c.w, uint16(c.seq))
+			}
+
+			if err != nil {
+				e, ok := err.(*proto.Error)
+				if !ok {
+					e = &proto.Error{Code: proto.BadImplementation}
+				}
+
+				minor := uint16(0)
+				if opcode >= 128 {
+					minor = uint16(data)
+				}
+
+				e.Encode(c.w, uint16(c.seq), opcode, minor)
+			}
+
+			s.settle()
+			s.refreshCursor()
+		})
 
 		if s.cfg.Trace != nil {
-			s.cfg.Trace(int(c.base>>idShift), requestName(opcode, data), err)
+			s.cfg.Trace(int(c.base>>idShift), requestName(opcode, data), errors.Join(err, fault))
 		}
 
-		if err != nil {
-			e, ok := err.(*proto.Error)
-			if !ok {
-				e = &proto.Error{Code: proto.BadImplementation}
-			}
+		if fault != nil {
+			s.mu.Unlock()
+			s.faulted(fault)
 
-			minor := uint16(0)
-			if opcode >= 128 {
-				minor = uint16(data)
-			}
-
-			e.Encode(c.w, uint16(c.seq), opcode, minor)
+			return fault
 		}
 
-		s.settle()
-		s.refreshCursor()
 		c.flush()
 
 		for len(c.w.B) > outputLimit && !c.gone {

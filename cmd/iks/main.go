@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"runtime/pprof"
 	"strings"
 	"syscall"
 	"time"
@@ -127,6 +128,8 @@ func main() {
 	verbose := flag.Bool("v", false, "log connections")
 	trace := flag.Bool("trace", false, "log every request")
 	manage := flag.Bool("wm", false, "run the built-in window manager")
+	cpuProfile := flag.String("cpuprofile", "", "file for a CPU profile of the whole run")
+	memProfile := flag.String("memprofile", "", "file for an allocation profile written at exit")
 	flag.Parse()
 
 	if *display >= 0 {
@@ -142,6 +145,37 @@ func main() {
 	ln, err := net.Listen("unix", *socket)
 	if err != nil {
 		log.Fatal(err)
+	}
+
+	if *cpuProfile != "" {
+		f, err := os.Create(*cpuProfile)
+		if err != nil {
+			log.Fatal(err)
+		}
+
+		defer f.Close()
+
+		if err := pprof.StartCPUProfile(f); err != nil {
+			log.Fatal(err)
+		}
+
+		defer pprof.StopCPUProfile()
+	}
+
+	if *memProfile != "" {
+		defer func() {
+			f, err := os.Create(*memProfile)
+			if err != nil {
+				log.Print(err)
+				return
+			}
+
+			defer f.Close()
+
+			if err := pprof.Lookup("allocs").WriteTo(f, 0); err != nil {
+				log.Print(err)
+			}
+		}()
 	}
 
 	cfg.WindowManager = *manage

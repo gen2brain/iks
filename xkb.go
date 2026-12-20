@@ -505,8 +505,8 @@ func (c *client) XkbBell(q *proto.XkbBellRequest) error {
 
 	audible := s.keys.xkb.EnabledControls&proto.XkbBoolCtrlAudibleBellMask != 0
 
-	if !q.EventOnly && (audible || q.ForceSound) && s.cfg.Bell != nil {
-		go s.cfg.Bell()
+	if !q.EventOnly && (audible || q.ForceSound) {
+		s.ring()
 	}
 
 	if q.ForceSound {

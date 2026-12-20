@@ -22,6 +22,11 @@ type background struct {
 	tile  *pixmap
 }
 
+func (s *Server) paintWith(dst *background, b background) {
+	s.hold(&dst.tile, b.tile)
+	*dst = b
+}
+
 func (w *window) outerRect(px, py int) rect {
 	x, y := px+int(w.x), py+int(w.y)
 	return rect{x, y, x + int(w.width) + 2*int(w.border), y + int(w.height) + 2*int(w.border)}
@@ -172,7 +177,14 @@ func (s *Server) damaged(r rect) {
 		s.damage = rect{min(s.damage.x0, r.x0), min(s.damage.y0, r.y0), max(s.damage.x1, r.x1), max(s.damage.y1, r.y1)}
 	}
 
-	s.signal()
+	s.stale = true
+}
+
+func (s *Server) announce() {
+	if s.stale {
+		s.stale = false
+		s.signal()
+	}
 }
 
 func (s *Server) signal() {

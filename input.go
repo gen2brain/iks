@@ -988,14 +988,13 @@ func (s *Server) enqueue(in input) {
 }
 
 func (s *Server) inject(in input) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if !s.closed {
-		s.enqueue(in)
-		s.settle()
-		s.refreshCursor()
-	}
+	s.locked("input", func() {
+		if !s.closed {
+			s.enqueue(in)
+			s.settle()
+			s.refreshCursor()
+		}
+	})
 }
 
 func (s *Server) Motion(x, y int) {
