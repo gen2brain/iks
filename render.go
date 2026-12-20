@@ -92,6 +92,7 @@ type painter struct {
 	limit    rect
 	bounded  bool
 	hint     int
+	meter    *Server
 }
 
 func (p *painter) bounds() rect {
@@ -107,10 +108,18 @@ func (p *painter) local() rect {
 	return rect{b.x0 - p.ox, b.y0 - p.oy, b.x1 - p.ox, b.y1 - p.oy}
 }
 
-func (p *painter) touch(r rect) {
-	if p.s != nil {
-		p.s.damaged(r.intersect(p.bounds()))
+func (p *painter) touch(r rect) bool {
+	r = r.intersect(p.bounds())
+
+	if p.meter != nil && !p.meter.spend(r) {
+		return false
 	}
+
+	if p.s != nil {
+		p.s.damaged(r)
+	}
+
+	return true
 }
 
 func mod(a, n int) int {
@@ -208,7 +217,9 @@ func (p *painter) run(x0, x1, y int) {
 
 func (p *painter) fill(r rect) {
 	r = rect{r.x0 + p.ox, r.y0 + p.oy, r.x1 + p.ox, r.y1 + p.oy}
-	p.touch(r)
+	if !p.touch(r) {
+		return
+	}
 
 	for _, bd := range p.clip.bands {
 		if bd.y1 <= r.y0 {
@@ -234,7 +245,9 @@ func (p *painter) fill(r rect) {
 
 func (p *painter) span(x0, x1, y int) {
 	x0, x1, y = x0+p.ox, x1+p.ox, y+p.oy
-	p.touch(rect{x0, y, x1, y + 1})
+	if !p.touch(rect{x0, y, x1, y + 1}) {
+		return
+	}
 	walls := p.walls(y)
 
 	for k := 0; k+1 < len(walls); k += 2 {
@@ -250,7 +263,9 @@ func (p *painter) point(x, y int) {
 
 func (p *painter) blit(src []uint32, stride int, dx, dy, width, height int) {
 	dx, dy = dx+p.ox, dy+p.oy
-	p.touch(rect{dx, dy, dx + width, dy + height})
+	if !p.touch(rect{dx, dy, dx + width, dy + height}) {
+		return
+	}
 	plain := p.function == proto.GXCopy && p.planes == depthMask(p.dst.depth)
 
 	for _, bd := range p.clip.bands {

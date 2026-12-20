@@ -190,9 +190,120 @@ func (r region) union(o region) region {
 	return combine(r, o, func(a, b bool) bool { return a || b })
 }
 
+func (r region) single() (rect, bool) {
+	if len(r.bands) != 1 || len(r.bands[0].walls) != 2 {
+		return rect{}, false
+	}
+
+	bd := r.bands[0]
+
+	return rect{bd.walls[0], bd.y0, bd.walls[1], bd.y1}, true
+}
+
+func (r *region) push(y0, y1 int, walls []int) {
+	if len(walls) == 0 || y0 >= y1 {
+		return
+	}
+
+	if n := len(r.bands); n > 0 && r.bands[n-1].y1 == y0 && slices.Equal(r.bands[n-1].walls, walls) {
+		r.bands[n-1].y1 = y1
+		return
+	}
+
+	r.bands = append(r.bands, band{y0, y1, walls})
+}
+
+func (r region) first(y int) int {
+	i, _ := slices.BinarySearchFunc(r.bands, y, func(bd band, y int) int {
+		if bd.y1 <= y {
+			return -1
+		}
+
+		return 1
+	})
+
+	return i
+}
+
+func (r region) intersectRect(c rect) region {
+	var out region
+
+	for _, bd := range r.bands[r.first(c.y0):] {
+		if bd.y0 >= c.y1 {
+			break
+		}
+
+		var walls []int
+
+		for k := 0; k+1 < len(bd.walls); k += 2 {
+			if a, b := max(bd.walls[k], c.x0), min(bd.walls[k+1], c.x1); a < b {
+				walls = append(walls, a, b)
+			}
+		}
+
+		out.push(max(bd.y0, c.y0), min(bd.y1, c.y1), walls)
+	}
+
+	return out
+}
+
+func (r region) subtractRect(c rect) region {
+	from := r.first(c.y0)
+	if from == len(r.bands) || r.bands[from].y0 >= c.y1 {
+		return r
+	}
+
+	out := region{make([]band, from, len(r.bands)+2)}
+	copy(out.bands, r.bands[:from])
+
+	to := from
+
+	for ; to < len(r.bands) && r.bands[to].y0 < c.y1; to++ {
+		bd := r.bands[to]
+
+		var walls []int
+
+		for k := 0; k+1 < len(bd.walls); k += 2 {
+			a, b := bd.walls[k], bd.walls[k+1]
+
+			if b <= c.x0 || a >= c.x1 {
+				walls = append(walls, a, b)
+				continue
+			}
+
+			if a < c.x0 {
+				walls = append(walls, a, c.x0)
+			}
+
+			if b > c.x1 {
+				walls = append(walls, c.x1, b)
+			}
+		}
+
+		out.push(bd.y0, min(bd.y1, c.y0), bd.walls)
+		out.push(max(bd.y0, c.y0), min(bd.y1, c.y1), walls)
+		out.push(max(bd.y0, c.y1), bd.y1, bd.walls)
+	}
+
+	if to < len(r.bands) {
+		out.push(r.bands[to].y0, r.bands[to].y1, r.bands[to].walls)
+		out.bands = append(out.bands, r.bands[to+1:]...)
+	}
+
+	return out
+}
+
 func (r region) intersect(o region) region {
 	if r.empty() || o.empty() {
 		return region{}
+	}
+
+	if c, ok := o.single(); ok {
+		return r.intersectRect(c)
+	}
+
+	if c, ok := r.single(); ok {
+		return o.intersectRect(c)
 	}
 
 	return combine(r, o, func(a, b bool) bool { return a && b })
@@ -201,6 +312,10 @@ func (r region) intersect(o region) region {
 func (r region) subtract(o region) region {
 	if r.empty() || o.empty() {
 		return r
+	}
+
+	if c, ok := o.single(); ok {
+		return r.subtractRect(c)
 	}
 
 	return combine(r, o, func(a, b bool) bool { return a && !b })

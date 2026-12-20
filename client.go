@@ -206,6 +206,10 @@ func (c *client) read() error {
 				err = proto.Dispatch(c, opcode, data, r, c.w, uint16(c.seq))
 			}
 
+			if err == nil && s.work > maxWork {
+				err = bad(proto.BadAlloc, 0)
+			}
+
 			if err != nil {
 				e, ok := err.(*proto.Error)
 				if !ok {

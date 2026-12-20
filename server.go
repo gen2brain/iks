@@ -26,6 +26,7 @@ const (
 	maxDeviceProperty   = 1 << 20
 	maxDeviceProperties = 256
 	maxHides            = 1024
+	maxWork             = 1 << 27
 
 	rootID     proto.Window   = 0x101
 	colormapID proto.Colormap = 0x102
@@ -89,6 +90,7 @@ type Server struct {
 	arriving    map[net.Conn]struct{}
 	ended       bool
 	propBytes   int64
+	work        int64
 	xiProps     [2][]*property
 	rr          randr
 	focus       focus
@@ -328,9 +330,18 @@ func (s *Server) try(what string, f func()) (err error) {
 		}
 	}()
 
+	s.work = 0
 	f()
 
 	return nil
+}
+
+func (s *Server) spend(r rect) bool {
+	if !r.empty() {
+		s.work += int64(r.x1-r.x0) * int64(r.y1-r.y0)
+	}
+
+	return s.work <= maxWork
 }
 
 func (s *Server) rescue() {

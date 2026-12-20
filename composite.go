@@ -517,6 +517,10 @@ func (s *Server) composite(op uint8, src, mask, dst *picture, sx, sy, mx, my, dx
 		return nil
 	}
 
+	if !s.spend(b) {
+		return bad(proto.BadAlloc, 0)
+	}
+
 	if dst.win != nil {
 		s.damaged(b)
 	}

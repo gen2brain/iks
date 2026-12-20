@@ -9,6 +9,7 @@ import (
 	"net"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -4057,6 +4058,27 @@ func TestHardening(t *testing.T) {
 		t.Fatal("unionRects of nothing")
 	}
 
+	same := func(a, b region) bool {
+		return slices.EqualFunc(a.bands, b.bands, func(x, y band) bool { return x.y0 == y.y0 && x.y1 == y.y1 && slices.Equal(x.walls, y.walls) })
+	}
+
+	for i := range 400 {
+		cut := rect{i*11%70 - 5, i*17%80 - 5, i*11%70 - 5 + 1 + i%23, i*17%80 - 5 + 1 + i%19}
+		other := rectRegion(cut)
+
+		if got, want := slow.subtract(other), combine(slow, other, func(a, b bool) bool { return a && !b }); !same(got, want) {
+			t.Fatalf("subtracting %+v: %+v, want %+v", cut, got, want)
+		}
+
+		if got, want := slow.intersect(other), combine(slow, other, func(a, b bool) bool { return a && b }); !same(got, want) {
+			t.Fatalf("intersecting %+v: %+v, want %+v", cut, got, want)
+		}
+
+		if got, want := other.intersect(slow), combine(other, slow, func(a, b bool) bool { return a && b }); !same(got, want) {
+			t.Fatalf("%+v intersected: %+v, want %+v", cut, got, want)
+		}
+	}
+
 	keys := c.window(root, 0, 0, 50, 50, proto.EventMaskKeyPress|proto.EventMaskKeyRelease)
 	c.ok(&proto.MapWindowRequest{Window: keys})
 	c.ok(&proto.SetInputFocusRequest{Focus: keys})
@@ -4164,6 +4186,23 @@ func TestHardening(t *testing.T) {
 
 	c.events = c.events[:len(c.events)-1]
 
+	big := proto.Pixmap(c.id())
+	c.ok(&proto.CreatePixmapRequest{Depth: 24, Pid: big, Drawable: proto.Drawable(root), Width: 4096, Height: 4096})
+
+	flood := &proto.PolyFillRectangleRequest{Drawable: proto.Drawable(big), Gc: c.gc(proto.Drawable(big), 0, proto.CreateGCRequest{})}
+	for range 4 {
+		flood.Rectangles = append(flood.Rectangles, proto.Rectangle{Width: 4096, Height: 4096})
+	}
+
+	c.ok(flood)
+
+	for range 8 {
+		flood.Rectangles = append(flood.Rectangles, proto.Rectangle{Width: 4096, Height: 4096})
+	}
+
+	c.fail(flood, proto.BadAlloc)
+	c.ok(&proto.FreePixmapRequest{Pixmap: big})
+
 	hints := New(Config{Width: 100, Height: 100})
 	first, second := dial(t, hints, binary.LittleEndian, nil), dial(t, hints, binary.LittleEndian, nil)
 	area := first.window(root, 0, 0, 50, 50, proto.EventMaskPointerMotion|proto.EventMaskPointerMotionHint)
@@ -4228,5 +4267,35 @@ func TestHardening(t *testing.T) {
 	c.reply(&proto.GetPropertyRequest{Window: bridge, Property: held, Type: proto.GetPropertyTypeAny, LongLength: 10}, &kept)
 	if string(kept.Value) != "evil" {
 		t.Fatalf("the bridge read a property nobody asked for: %q", kept.Value)
+	}
+}
+
+func BenchmarkLayout(b *testing.B) {
+	for _, count := range []int{100, 1000} {
+		b.Run(strconv.Itoa(count), func(b *testing.B) {
+			s := New(Config{Width: 1920, Height: 1080})
+			c := dial(b, s, binary.LittleEndian, nil)
+			root := c.setup.Roots[0].Root
+
+			var last proto.Window
+
+			for i := range count {
+				last = c.window(root, int16(i*37%1800), int16(i*53%1000), 120, 80, 0)
+				c.ok(&proto.MapWindowRequest{Window: last})
+			}
+
+			c.sync()
+			b.ResetTimer()
+
+			for i := range b.N {
+				c.send(&proto.ConfigureWindowRequest{Window: last, ValueMask: proto.ConfigWindowX, X: int32(i % 1000)})
+
+				if i%64 == 63 {
+					c.sync()
+				}
+			}
+
+			c.sync()
+		})
 	}
 }

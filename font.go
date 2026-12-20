@@ -541,7 +541,9 @@ func (p *painter) glyph(g *glyph, x, y int) {
 		return
 	}
 
-	p.touch(box)
+	if !p.touch(box) {
+		return
+	}
 
 	var walls []int
 
