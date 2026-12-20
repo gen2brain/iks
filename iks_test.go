@@ -1853,6 +1853,118 @@ func TestInput(t *testing.T) {
 	}
 }
 
+func TestGrabs(t *testing.T) {
+	s := New(Config{Width: 100, Height: 100})
+	c := dial(t, s, binary.LittleEndian, nil)
+	d := dial(t, s, binary.BigEndian, nil)
+	root := c.setup.Roots[0].Root
+
+	a := c.window(root, 10, 10, 20, 20, proto.EventMaskKeyPress|proto.EventMaskKeyRelease|proto.EventMaskButtonPress|proto.EventMaskButtonRelease)
+	c.ok(&proto.MapWindowRequest{Window: a})
+	s.Motion(15, 15)
+	c.quiet()
+
+	at := func(ev proto.Event) proto.Event {
+		switch ev := ev.(type) {
+		case *proto.KeyPressEvent:
+			ev.Root, ev.RootX, ev.RootY, ev.SameScreen = root, 15, 15, true
+		case *proto.KeyReleaseEvent:
+			ev.Root, ev.RootX, ev.RootY, ev.SameScreen = root, 15, 15, true
+		case *proto.ButtonPressEvent:
+			ev.Root, ev.RootX, ev.RootY, ev.SameScreen = root, 15, 15, true
+		case *proto.ButtonReleaseEvent:
+			ev.Root, ev.RootX, ev.RootY, ev.SameScreen = root, 15, 15, true
+		}
+
+		return ev
+	}
+
+	d.ok(&proto.GrabKeyRequest{GrabWindow: root, Modifiers: proto.ModMaskAny, Key: 38, PointerMode: proto.GrabModeAsync, KeyboardMode: proto.GrabModeSync})
+	c.fail(&proto.GrabKeyRequest{GrabWindow: root, Key: 38, PointerMode: proto.GrabModeAsync, KeyboardMode: proto.GrabModeAsync}, proto.BadAccess)
+
+	s.Key(38, true)
+	d.input(at(&proto.KeyPressEvent{Detail: 38, Event: root, Child: a, EventX: 15, EventY: 15}))
+	s.Key(39, true)
+	d.quiet()
+	c.quiet()
+
+	d.ok(&proto.AllowEventsRequest{Mode: proto.AllowReplayKeyboard})
+	c.input(at(&proto.KeyPressEvent{Detail: 38, Event: a, EventX: 5, EventY: 5}))
+	c.input(at(&proto.KeyPressEvent{Detail: 39, Event: a, EventX: 5, EventY: 5}))
+	d.quiet()
+
+	s.Key(39, false)
+	s.Key(38, false)
+	c.input(at(&proto.KeyReleaseEvent{Detail: 39, Event: a, EventX: 5, EventY: 5}))
+	c.input(at(&proto.KeyReleaseEvent{Detail: 38, Event: a, EventX: 5, EventY: 5}))
+
+	s.Key(38, true)
+	d.input(at(&proto.KeyPressEvent{Detail: 38, Event: root, Child: a, EventX: 15, EventY: 15}))
+	d.ok(&proto.AllowEventsRequest{Mode: proto.AllowAsyncKeyboard})
+	s.Key(38, false)
+	d.input(at(&proto.KeyReleaseEvent{Detail: 38, Event: root, Child: a, EventX: 15, EventY: 15}))
+	c.quiet()
+
+	d.ok(&proto.UngrabKeyRequest{Key: 38, GrabWindow: root, Modifiers: proto.ModMaskAny})
+	s.Key(38, true)
+	c.input(at(&proto.KeyPressEvent{Detail: 38, Event: a, EventX: 5, EventY: 5}))
+	s.Key(38, false)
+	c.input(at(&proto.KeyReleaseEvent{Detail: 38, Event: a, EventX: 5, EventY: 5}))
+
+	var pointer proto.GrabPointerReply
+
+	var keyboard proto.GrabKeyboardReply
+
+	hidden := c.window(root, 50, 50, 5, 5, 0)
+
+	c.reply(&proto.GrabPointerRequest{GrabWindow: hidden, PointerMode: proto.GrabModeAsync, KeyboardMode: proto.GrabModeAsync}, &pointer)
+	if pointer.Status != proto.GrabStatusNotViewable {
+		t.Fatalf("pointer grab on an unmapped window: status %d", pointer.Status)
+	}
+
+	c.reply(&proto.GrabKeyboardRequest{GrabWindow: hidden, PointerMode: proto.GrabModeAsync, KeyboardMode: proto.GrabModeAsync}, &keyboard)
+	if keyboard.Status != proto.GrabStatusNotViewable {
+		t.Fatalf("keyboard grab on an unmapped window: status %d", keyboard.Status)
+	}
+
+	buttons := uint16(proto.EventMaskButtonPress | proto.EventMaskButtonRelease)
+
+	d.reply(&proto.GrabPointerRequest{GrabWindow: root, EventMask: buttons, PointerMode: proto.GrabModeAsync, KeyboardMode: proto.GrabModeSync}, &pointer)
+	if pointer.Status != proto.GrabStatusSuccess {
+		t.Fatalf("pointer grab: status %d", pointer.Status)
+	}
+
+	c.reply(&proto.GrabKeyboardRequest{GrabWindow: a, PointerMode: proto.GrabModeAsync, KeyboardMode: proto.GrabModeAsync}, &keyboard)
+	if keyboard.Status != proto.GrabStatusFrozen {
+		t.Fatalf("keyboard grab while another client froze the keyboard: status %d", keyboard.Status)
+	}
+
+	d.ok(&proto.UngrabPointerRequest{})
+
+	d.reply(&proto.GrabPointerRequest{GrabWindow: root, EventMask: buttons, PointerMode: proto.GrabModeSync, KeyboardMode: proto.GrabModeAsync}, &pointer)
+
+	s.Button(1, true)
+	s.Button(1, false)
+	d.quiet()
+
+	d.ok(&proto.AllowEventsRequest{Mode: proto.AllowSyncPointer})
+	d.input(at(&proto.ButtonPressEvent{Detail: 1, Event: root, Child: a, EventX: 15, EventY: 15}))
+	d.quiet()
+
+	d.ok(&proto.AllowEventsRequest{Mode: proto.AllowSyncPointer})
+	d.input(at(&proto.ButtonReleaseEvent{Detail: 1, Event: root, Child: a, EventX: 15, EventY: 15, State: proto.KeyButMaskButton1}))
+	c.quiet()
+
+	s.Button(2, true)
+	d.quiet()
+	d.conn.Close()
+	time.Sleep(50 * time.Millisecond)
+
+	c.input(at(&proto.ButtonPressEvent{Detail: 2, Event: a, EventX: 5, EventY: 5}))
+	s.Button(2, false)
+	c.input(at(&proto.ButtonReleaseEvent{Detail: 2, Event: a, EventX: 5, EventY: 5, State: proto.KeyButMaskButton2}))
+}
+
 func TestLimits(t *testing.T) {
 	s := New(Config{Width: 100, Height: 100})
 	c := dial(t, s, binary.LittleEndian, nil)
