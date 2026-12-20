@@ -1,0 +1,411 @@
+package iks
+
+import (
+	"crypto/subtle"
+	"encoding/binary"
+	"errors"
+	"io"
+	"net"
+	"sync"
+	"time"
+
+	"github.com/gen2brain/iks/internal/proto"
+)
+
+const (
+	rootID     proto.Window   = 0x101
+	colormapID proto.Colormap = 0x102
+	visualID   proto.Visualid = 0x21
+
+	idMask     = 0x1fffff
+	idShift    = 21
+	maxClients = 256
+
+	maxRequest    = 0xffff
+	maxBigRequest = 0x400000
+
+	cookieName = "MIT-MAGIC-COOKIE-1"
+)
+
+var ErrClosed = errors.New("iks: server closed")
+
+var errFull = errors.New("iks: no free client slot")
+
+const (
+	flushTimeout = 2 * time.Second
+	setupTimeout = 30 * time.Second
+)
+
+type Config struct {
+	Width  int
+	Height int
+	DPI    int
+	Cookie []byte
+	Bell   func()
+}
+
+type Server struct {
+	mu       sync.Mutex
+	grab     *sync.Cond
+	grabber  *client
+	cfg      Config
+	start    time.Time
+	clients  [maxClients]*client
+	res      map[uint32]any
+	atoms    []string
+	atomIDs  map[string]proto.Atom
+	root     *window
+	sels     map[proto.Atom]*selection
+	focus    focus
+	saver    proto.GetScreenSaverReply
+	pointer  struct{ x, y int16 }
+	closed   bool
+	fb       canvas
+	pixels   int64
+	faces    map[string]*face
+	fontList []fontName
+	fixed    *font
+	keys     keyboard
+	mouse    pointerControl
+	in       inputState
+	dirty    bool
+	damage   rect
+}
+
+func New(cfg Config) *Server {
+	if cfg.Width <= 0 {
+		cfg.Width = 1024
+	}
+
+	if cfg.Height <= 0 {
+		cfg.Height = 768
+	}
+
+	if cfg.DPI <= 0 {
+		cfg.DPI = 96
+	}
+
+	s := &Server{
+		cfg:     cfg,
+		start:   time.Now(),
+		res:     map[uint32]any{},
+		atomIDs: map[string]proto.Atom{},
+		sels:    map[proto.Atom]*selection{},
+	}
+
+	s.grab = sync.NewCond(&s.mu)
+	s.keys = newKeyboard()
+	s.mouse = pointerControl{buttons: []uint8{1, 2, 3, 4, 5, 6, 7, 8, 9}, numerator: 2, denominator: 1, threshold: 4}
+
+	s.atoms = append(s.atoms, "")
+	for _, name := range predefined {
+		s.intern(name)
+	}
+
+	s.root = &window{
+		id:     rootID,
+		width:  uint16(cfg.Width),
+		height: uint16(cfg.Height),
+		depth:  24,
+		class:  proto.WindowClassInputOutput,
+		visual: visualID,
+		mapped: true,
+	}
+	s.root.attr = defaultAttributes()
+	s.root.attr.colormap = colormapID
+	s.root.attr.back = background{kind: backPixel}
+	s.root.visibility = visibilityNone
+	s.in.window = s.root
+	s.fb = newCanvas(cfg.Width, cfg.Height, 24)
+	s.dirty = true
+	s.res[uint32(rootID)] = s.root
+	s.res[uint32(colormapID)] = &colormap{id: colormapID}
+	s.focus = focus{window: proto.Window(proto.InputFocusPointerRoot), revertTo: proto.InputFocusPointerRoot}
+	s.settle()
+
+	return s
+}
+
+func (s *Server) Close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.closed = true
+
+	for _, c := range s.clients {
+		if c != nil && !c.gone {
+			c.conn.Close()
+		}
+	}
+}
+
+func (s *Server) ticks() uint64 {
+	return uint64(max(time.Since(s.start).Milliseconds(), 1))
+}
+
+func (s *Server) now() proto.Timestamp {
+	return max(proto.Timestamp(s.ticks()), 1)
+}
+
+func (s *Server) stamp(t proto.Timestamp) uint64 {
+	now := s.ticks()
+	if t == proto.TimeCurrentTime {
+		return now
+	}
+
+	v := now&^0xffffffff | uint64(t)
+
+	switch {
+	case v > now+1<<31 && v >= 1<<32:
+		v -= 1 << 32
+	case v+1<<31 < now:
+		v += 1 << 32
+	}
+
+	return v
+}
+
+func pad(n int) int { return (n + 3) &^ 3 }
+
+func (s *Server) Serve(conn net.Conn) error {
+	defer conn.Close()
+
+	c, err := s.accept(conn)
+	if err != nil {
+		return err
+	}
+
+	go c.write(conn)
+
+	err = c.read()
+
+	s.mu.Lock()
+	s.remove(c)
+	s.mu.Unlock()
+
+	select {
+	case <-c.done:
+	case <-time.After(flushTimeout):
+		conn.Close()
+		<-c.done
+	}
+
+	if errors.Is(err, io.EOF) {
+		return nil
+	}
+
+	return err
+}
+
+func (s *Server) refuse(conn net.Conn, order proto.Order, reason string) error {
+	w := proto.NewWriter(order)
+	w.Begin()
+	(&proto.SetupFailed{ProtocolMajorVersion: 11, Length: uint16(pad(len(reason)) / 4), Reason: reason}).Write(w)
+	w.Align(4)
+	conn.Write(w.B)
+
+	return errors.New("iks: connection refused: " + reason)
+}
+
+func (s *Server) accept(conn net.Conn) (*client, error) {
+	conn.SetReadDeadline(time.Now().Add(setupTimeout))
+	defer conn.SetReadDeadline(time.Time{})
+
+	head := make([]byte, 12)
+	if _, err := io.ReadFull(conn, head); err != nil {
+		return nil, err
+	}
+
+	var order proto.Order
+
+	switch head[0] {
+	case 'l':
+		order = binary.LittleEndian
+	case 'B':
+		order = binary.BigEndian
+	default:
+		return nil, errors.New("iks: not an X11 connection")
+	}
+
+	nameLen, dataLen := int(order.Uint16(head[6:])), int(order.Uint16(head[8:]))
+
+	auth := make([]byte, pad(nameLen)+pad(dataLen))
+	if _, err := io.ReadFull(conn, auth); err != nil {
+		return nil, err
+	}
+
+	if major := order.Uint16(head[2:]); major != 11 {
+		return nil, s.refuse(conn, order, "unsupported protocol version")
+	}
+
+	if s.cfg.Cookie != nil {
+		name, data := auth[:nameLen], auth[pad(nameLen):pad(nameLen)+dataLen]
+		if string(name) != cookieName || subtle.ConstantTimeCompare(data, s.cfg.Cookie) != 1 {
+			return nil, s.refuse(conn, order, "Authorization required, but no authorization protocol specified")
+		}
+	}
+
+	c, err := s.admit(conn, order)
+	if errors.Is(err, errFull) {
+		return nil, s.refuse(conn, order, "Maximum number of clients reached")
+	}
+
+	return c, err
+}
+
+func (s *Server) admit(conn net.Conn, order proto.Order) (*client, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.closed {
+		return nil, ErrClosed
+	}
+
+	slot := 0
+
+	for i := 1; i < maxClients; i++ {
+		if s.clients[i] == nil {
+			slot = i
+			break
+		}
+	}
+
+	if slot == 0 {
+		return nil, errFull
+	}
+
+	c := &client{
+		s:     s,
+		conn:  conn,
+		order: order,
+		base:  uint32(slot) << idShift,
+		w:     proto.NewWriter(order),
+		wake:  make(chan struct{}, 1),
+		room:  make(chan struct{}, 1),
+		done:  make(chan struct{}),
+	}
+	s.clients[slot] = c
+
+	c.w.Begin()
+	s.setup(c).Write(c.w)
+	order.PutUint16(c.w.B[6:], uint16((len(c.w.B)-8)/4))
+	c.flush()
+
+	return c, nil
+}
+
+func (s *Server) setup(c *client) *proto.Setup {
+	mm := func(pixels int) uint16 {
+		return uint16((pixels*254 + s.cfg.DPI*5) / (s.cfg.DPI * 10))
+	}
+
+	return &proto.Setup{
+		Status:                   1,
+		ProtocolMajorVersion:     11,
+		ProtocolMinorVersion:     0,
+		ReleaseNumber:            1,
+		ResourceIdBase:           c.base,
+		ResourceIdMask:           idMask,
+		MaximumRequestLength:     maxRequest,
+		ImageByteOrder:           proto.ImageOrderLSBFirst,
+		BitmapFormatBitOrder:     proto.ImageOrderLSBFirst,
+		BitmapFormatScanlineUnit: 32,
+		BitmapFormatScanlinePad:  32,
+		MinKeycode:               8,
+		MaxKeycode:               255,
+		Vendor:                   "iks",
+		PixmapFormats: []proto.Format{
+			{Depth: 1, BitsPerPixel: 1, ScanlinePad: 32},
+			{Depth: 24, BitsPerPixel: 32, ScanlinePad: 32},
+		},
+		Roots: []proto.Screen{{
+			Root:                rootID,
+			DefaultColormap:     colormapID,
+			WhitePixel:          0xffffff,
+			BlackPixel:          0,
+			CurrentInputMasks:   s.root.allMasks(),
+			WidthInPixels:       s.root.width,
+			HeightInPixels:      s.root.height,
+			WidthInMillimeters:  mm(int(s.root.width)),
+			HeightInMillimeters: mm(int(s.root.height)),
+			MinInstalledMaps:    1,
+			MaxInstalledMaps:    1,
+			RootVisual:          visualID,
+			BackingStores:       proto.BackingStoreNotUseful,
+			RootDepth:           24,
+			AllowedDepths: []proto.Depth{
+				{Depth: 24, Visuals: []proto.Visualtype{{
+					VisualId:        visualID,
+					Class:           proto.VisualClassTrueColor,
+					BitsPerRgbValue: 8,
+					ColormapEntries: 256,
+					RedMask:         0xff0000,
+					GreenMask:       0x00ff00,
+					BlueMask:        0x0000ff,
+				}}},
+				{Depth: 1},
+			},
+		}},
+	}
+}
+
+func (s *Server) remove(c *client) {
+	if c.gone {
+		return
+	}
+
+	c.gone = true
+	close(c.wake)
+
+	if s.grabber == c {
+		s.grabber = nil
+		s.grab.Broadcast()
+	}
+
+	for _, sel := range s.sels {
+		if sel.client == c {
+			sel.client, sel.owner = nil, nil
+		}
+	}
+
+	s.releaseGrabs(c)
+	s.unselect(s.root, c)
+
+	if c.closeDown != proto.CloseDownDestroyAll {
+		c.retained = true
+		s.settle()
+
+		return
+	}
+
+	s.release(c)
+	s.settle()
+}
+
+func (s *Server) release(c *client) {
+	s.restoreSaveSet(c)
+
+	var tops []*window
+
+	for id, r := range s.res {
+		if w, ok := r.(*window); ok && id&^idMask == c.base && (w.parent == nil || uint32(w.parent.id)&^idMask != c.base) {
+			tops = append(tops, w)
+		}
+	}
+
+	for _, w := range tops {
+		s.destroy(w)
+	}
+
+	for id := range s.res {
+		if id&^idMask == c.base {
+			s.drop(id)
+		}
+	}
+
+	s.clients[c.base>>idShift] = nil
+}
+
+func (s *Server) owner(id uint32) *client {
+	return s.clients[id>>idShift&(maxClients-1)]
+}
