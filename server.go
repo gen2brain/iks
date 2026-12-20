@@ -30,6 +30,7 @@ const (
 
 	rootID     proto.Window   = 0x101
 	colormapID proto.Colormap = 0x102
+	overlayID  proto.Window   = 0x103
 	visualID   proto.Visualid = 0x21
 
 	idMask     = 0x1fffff
@@ -65,52 +66,57 @@ type Config struct {
 }
 
 type Server struct {
-	mu          sync.Mutex
-	grab        *sync.Cond
-	grabber     *client
-	cfg         Config
-	start       time.Time
-	clients     [maxClients]*client
-	res         map[uint32]any
-	atoms       []string
-	atomIDs     map[string]proto.Atom
-	root        *window
-	sels        map[proto.Atom]*selection
-	selWatch    []selectionWatch
-	cursorWatch []cursorWatch
-	hides       []*client
-	serials     uint32
-	wm          *wm
-	clip        *clipboard
-	locals      []*local
-	spare       []uint32
-	stale       bool
-	windows     int
-	bell        chan struct{}
-	arriving    map[net.Conn]struct{}
-	ended       bool
-	propBytes   int64
-	sync        syncState
-	work        int64
-	xiProps     [2][]*property
-	rr          randr
-	focus       focus
-	saver       proto.GetScreenSaverReply
-	pointer     struct{ x, y int16 }
-	closed      bool
-	fb          canvas
-	pixels      int64
-	faces       map[string]*face
-	fontList    []fontName
-	fixed       *font
-	keys        keyboard
-	mouse       pointerControl
-	in          inputState
-	dirty       bool
-	damage      rect
-	updates     chan struct{}
-	arrow       *cursor
-	shown       *cursor
+	mu           sync.Mutex
+	grab         *sync.Cond
+	grabber      *client
+	cfg          Config
+	start        time.Time
+	clients      [maxClients]*client
+	res          map[uint32]any
+	atoms        []string
+	atomIDs      map[string]proto.Atom
+	root         *window
+	sels         map[proto.Atom]*selection
+	selWatch     []selectionWatch
+	cursorWatch  []cursorWatch
+	hides        []*client
+	serials      uint32
+	wm           *wm
+	clip         *clipboard
+	locals       []*local
+	spare        []uint32
+	stale        bool
+	windows      int
+	bell         chan struct{}
+	arriving     map[net.Conn]struct{}
+	ended        bool
+	propBytes    int64
+	sync         syncState
+	stores       []*window
+	soiled       []*canvas
+	damages      []*damage
+	overlay      *window
+	overlayUsers []*client
+	work         int64
+	xiProps      [2][]*property
+	rr           randr
+	focus        focus
+	saver        proto.GetScreenSaverReply
+	pointer      struct{ x, y int16 }
+	closed       bool
+	fb           canvas
+	pixels       int64
+	faces        map[string]*face
+	fontList     []fontName
+	fixed        *font
+	keys         keyboard
+	mouse        pointerControl
+	in           inputState
+	dirty        bool
+	damage       rect
+	updates      chan struct{}
+	arrow        *cursor
+	shown        *cursor
 }
 
 func New(cfg Config) *Server {
@@ -617,6 +623,7 @@ func (s *Server) remove(c *client) {
 
 func (s *Server) release(c *client) {
 	s.restoreSaveSet(c)
+	s.compositeForget(c)
 
 	var tops []*window
 

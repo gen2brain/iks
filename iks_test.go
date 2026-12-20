@@ -253,7 +253,7 @@ func newEvent(p []byte) proto.Event {
 		return proto.NewXkbSubEvent(p[1])
 	}
 
-	for _, f := range []func(uint8) proto.Event{proto.NewEvent, proto.NewShapeEvent, proto.NewXFixesEvent, proto.NewRandREvent, proto.NewSyncEvent} {
+	for _, f := range []func(uint8) proto.Event{proto.NewEvent, proto.NewShapeEvent, proto.NewXFixesEvent, proto.NewRandREvent, proto.NewSyncEvent, proto.NewDamageEvent} {
 		if ev := f(code); ev != nil {
 			return ev
 		}
@@ -4391,6 +4391,356 @@ func TestSync(t *testing.T) {
 	c.conn.Close()
 
 	d.fail(&proto.SyncQueryFenceRequest{Fence: fence}, proto.SyncBadFence)
+}
+
+func TestComposite(t *testing.T) {
+	s := New(Config{Width: 40, Height: 30})
+	c := dial(t, s, binary.LittleEndian, nil)
+	m := dial(t, s, binary.LittleEndian, nil)
+	root := c.setup.Roots[0].Root
+	colors := map[uint32]byte{0: '.', 0x111111: 'a', 0x222222: 'b', 0xffffff: '#'}
+
+	var version proto.CompositeQueryVersionReply
+
+	m.reply(&proto.CompositeQueryVersionRequest{ClientMinorVersion: 9}, &version)
+	if version.MajorVersion != 0 || version.MinorVersion != 4 {
+		t.Fatalf("version %+v", version)
+	}
+
+	a := proto.Window(c.id())
+	c.ok(&proto.CreateWindowRequest{Wid: a, Parent: root, X: 1, Y: 1, Width: 4, Height: 2, BorderWidth: 1,
+		ValueMask: proto.CWBackPixel | proto.CWBorderPixel | proto.CWEventMask, BackgroundPixel: 0x111111, BorderPixel: 0xffffff,
+		EventMask: proto.EventMaskExposure})
+	c.ok(&proto.MapWindowRequest{Window: a})
+	c.event(&proto.ExposeEvent{Window: a, Width: 4, Height: 2})
+
+	shown := "" +
+		"........\n" +
+		".######.\n" +
+		".#aaaa#.\n" +
+		".#aaaa#.\n" +
+		".######.\n" +
+		"........"
+	same(t, "before", c.picture(proto.Drawable(root), 0, 0, 8, 6, colors), shown)
+
+	m.fail(&proto.CompositeRedirectWindowRequest{Window: root, Update: proto.CompositeRedirectManual}, proto.BadMatch)
+	m.fail(&proto.CompositeRedirectSubwindowsRequest{Window: root, Update: 2}, proto.BadValue)
+	m.fail(&proto.CompositeNameWindowPixmapRequest{Window: a, Pixmap: proto.Pixmap(m.id())}, proto.BadMatch)
+	m.ok(&proto.CompositeRedirectSubwindowsRequest{Window: root, Update: proto.CompositeRedirectManual})
+	c.fail(&proto.CompositeRedirectSubwindowsRequest{Window: root, Update: proto.CompositeRedirectManual}, proto.BadAccess)
+	c.fail(&proto.CompositeRedirectWindowRequest{Window: a, Update: proto.CompositeRedirectManual}, proto.BadAccess)
+	c.fail(&proto.CompositeUnredirectSubwindowsRequest{Window: root, Update: proto.CompositeRedirectManual}, proto.BadValue)
+	c.event(&proto.ExposeEvent{Window: a, Width: 4, Height: 2})
+
+	g := c.gc(proto.Drawable(a), proto.GCForeground, proto.CreateGCRequest{Foreground: 0x222222})
+	c.ok(&proto.PolyFillRectangleRequest{Drawable: proto.Drawable(a), Gc: g, Rectangles: []proto.Rectangle{{X: 1, Width: 2, Height: 1}}})
+
+	same(t, "the screen keeps what it had", c.picture(proto.Drawable(root), 0, 0, 8, 6, colors), shown)
+	same(t, "the window has its own pixels", c.picture(proto.Drawable(a), 0, 0, 4, 2, colors), "abba\naaaa")
+
+	pm := proto.Pixmap(m.id())
+	m.ok(&proto.CompositeNameWindowPixmapRequest{Window: a, Pixmap: pm})
+
+	stored := "" +
+		"######\n" +
+		"#abba#\n" +
+		"#aaaa#\n" +
+		"######"
+	same(t, "the named pixmap", m.picture(proto.Drawable(pm), 0, 0, 6, 4, colors), stored)
+
+	var clip proto.XFixesQueryVersionReply
+
+	m.reply(&proto.XFixesQueryVersionRequest{ClientMajorVersion: 6}, &clip)
+
+	border := proto.XFixesRegion(m.id())
+	m.ok(&proto.CompositeCreateRegionFromBorderClipRequest{Region: border, Window: a})
+
+	var fetched proto.XFixesFetchRegionReply
+
+	m.reply(&proto.XFixesFetchRegionRequest{Region: border}, &fetched)
+	if want := (proto.Rectangle{X: -1, Y: -1, Width: 6, Height: 4}); fetched.Extents != want {
+		t.Fatalf("border clip %+v", fetched.Extents)
+	}
+
+	mg := m.gc(proto.Drawable(root), proto.GCSubwindowMode, proto.CreateGCRequest{SubwindowMode: proto.SubwindowModeIncludeInferiors})
+	m.ok(&proto.CopyAreaRequest{SrcDrawable: proto.Drawable(pm), DstDrawable: proto.Drawable(root), Gc: mg, DstX: 2, DstY: 1, Width: 6, Height: 4})
+	same(t, "painted by the manager", c.picture(proto.Drawable(root), 0, 0, 8, 6, colors), ""+
+		"........\n"+
+		".#######\n"+
+		".##abba#\n"+
+		".##aaaa#\n"+
+		".#######\n"+
+		"........")
+
+	c.ok(&proto.ConfigureWindowRequest{Window: a, ValueMask: proto.ConfigWindowWidth, Width: 5})
+	c.event(&proto.ExposeEvent{Window: a, Width: 5, Height: 2})
+	same(t, "the old pixmap outlives the resize", m.picture(proto.Drawable(pm), 0, 0, 6, 4, colors), stored)
+	m.fail(&proto.GetImageRequest{Format: proto.ImageFormatZPixmap, Drawable: proto.Drawable(pm), Width: 7, Height: 4}, proto.BadMatch)
+	m.ok(&proto.FreePixmapRequest{Pixmap: pm})
+	m.ok(&proto.CompositeNameWindowPixmapRequest{Window: a, Pixmap: pm})
+	same(t, "the new pixmap", m.picture(proto.Drawable(pm), 0, 0, 7, 4, colors), ""+
+		"#######\n"+
+		"#aaaaa#\n"+
+		"#aaaaa#\n"+
+		"#######")
+	c.ok(&proto.ConfigureWindowRequest{Window: a, ValueMask: proto.ConfigWindowWidth, Width: 4})
+	c.event(&proto.ExposeEvent{Window: a, Width: 4, Height: 2})
+
+	m.ok(&proto.CompositeUnredirectSubwindowsRequest{Window: root, Update: proto.CompositeRedirectManual})
+	c.event(&proto.ExposeEvent{Window: a, Width: 4, Height: 2})
+	same(t, "back on the screen", c.picture(proto.Drawable(root), 0, 0, 8, 6, colors), shown)
+	m.fail(&proto.CompositeNameWindowPixmapRequest{Window: a, Pixmap: proto.Pixmap(m.id())}, proto.BadMatch)
+
+	c.ok(&proto.ClearAreaRequest{Window: root, Width: 8, Height: 6})
+	c.ok(&proto.CompositeRedirectWindowRequest{Window: a, Update: proto.CompositeRedirectAutomatic})
+	c.event(&proto.ExposeEvent{Window: a, Width: 4, Height: 2})
+	same(t, "automatic", c.picture(proto.Drawable(root), 0, 0, 8, 6, colors), shown)
+
+	c.ok(&proto.PolyFillRectangleRequest{Drawable: proto.Drawable(a), Gc: g, Rectangles: []proto.Rectangle{{X: 3, Y: 1, Width: 5, Height: 1}}})
+	same(t, "automatic drawing reaches the screen", c.picture(proto.Drawable(root), 0, 0, 8, 6, colors), ""+
+		"........\n"+
+		".######.\n"+
+		".#aaaa#.\n"+
+		".#aaab#.\n"+
+		".######.\n"+
+		"........")
+
+	c.ok(&proto.ConfigureWindowRequest{Window: a, ValueMask: proto.ConfigWindowX, X: 2})
+	same(t, "automatic window moved with its pixels", c.picture(proto.Drawable(root), 0, 0, 8, 6, colors), ""+
+		"........\n"+
+		"..######\n"+
+		"..#aaaa#\n"+
+		"..#aaab#\n"+
+		"..######\n"+
+		"........")
+	c.quiet()
+
+	m.ok(&proto.CompositeRedirectWindowRequest{Window: a, Update: proto.CompositeRedirectManual})
+	m.conn.Close()
+	c.ok(&proto.CompositeUnredirectWindowRequest{Window: a, Update: proto.CompositeRedirectAutomatic})
+	c.fail(&proto.CompositeUnredirectWindowRequest{Window: a, Update: proto.CompositeRedirectAutomatic}, proto.BadValue)
+	c.event(&proto.ExposeEvent{Window: a, Width: 4, Height: 2})
+	c.fail(&proto.CompositeNameWindowPixmapRequest{Window: a, Pixmap: proto.Pixmap(c.id())}, proto.BadMatch)
+
+	var overlay proto.CompositeGetOverlayWindowReply
+
+	c.fail(&proto.CompositeReleaseOverlayWindowRequest{Window: root}, proto.BadMatch)
+	c.selectInput(root, proto.EventMaskSubstructureNotify)
+	c.reply(&proto.CompositeGetOverlayWindowRequest{Window: root}, &overlay)
+	c.event(&proto.CreateNotifyEvent{Parent: root, Window: overlay.OverlayWin, Width: 40, Height: 30, OverrideRedirect: true})
+	c.event(&proto.MapNotifyEvent{Event: root, Window: overlay.OverlayWin, OverrideRedirect: true})
+	c.ok(&proto.CompositeRedirectWindowRequest{Window: overlay.OverlayWin, Update: proto.CompositeRedirectManual})
+	c.fail(&proto.CompositeNameWindowPixmapRequest{Window: overlay.OverlayWin, Pixmap: proto.Pixmap(c.id())}, proto.BadMatch)
+
+	late := c.window(root, 0, 0, 3, 3, 0)
+	c.event(&proto.CreateNotifyEvent{Parent: root, Window: late, Width: 3, Height: 3})
+	c.ok(&proto.MapWindowRequest{Window: late})
+	c.event(&proto.MapNotifyEvent{Event: root, Window: late})
+
+	var tree proto.QueryTreeReply
+
+	c.reply(&proto.QueryTreeRequest{Window: root}, &tree)
+	if want := []proto.Window{a, late, overlay.OverlayWin}; !slices.Equal(tree.Children, want) {
+		t.Fatalf("children %v, want %v", tree.Children, want)
+	}
+
+	s.Resize(50, 35)
+
+	var geometry proto.GetGeometryReply
+
+	c.reply(&proto.GetGeometryRequest{Drawable: proto.Drawable(overlay.OverlayWin)}, &geometry)
+	if geometry.Width != 50 || geometry.Height != 35 {
+		t.Fatalf("overlay %dx%d after the resize", geometry.Width, geometry.Height)
+	}
+
+	c.ok(&proto.CompositeReleaseOverlayWindowRequest{Window: root})
+	c.fail(&proto.GetGeometryRequest{Drawable: proto.Drawable(overlay.OverlayWin)}, proto.BadDrawable)
+	c.fail(&proto.CompositeReleaseOverlayWindowRequest{Window: root}, proto.BadMatch)
+}
+
+func TestDamage(t *testing.T) {
+	s := New(Config{Width: 40, Height: 30})
+	c := dial(t, s, binary.BigEndian, nil)
+	root := c.setup.Roots[0].Root
+
+	var version proto.DamageQueryVersionReply
+
+	c.reply(&proto.DamageQueryVersionRequest{ClientMajorVersion: 1, ClientMinorVersion: 5}, &version)
+	if version.MajorVersion != 1 || version.MinorVersion != 1 {
+		t.Fatalf("version %+v", version)
+	}
+
+	var fixes proto.XFixesQueryVersionReply
+
+	c.reply(&proto.XFixesQueryVersionRequest{ClientMajorVersion: 6}, &fixes)
+
+	notify := func(want proto.DamageNotifyEvent) {
+		t.Helper()
+
+		if len(c.events) == 0 {
+			c.sync()
+		}
+
+		if len(c.events) == 0 {
+			t.Fatalf("no event, want %+v", want)
+		}
+
+		got, ok := newEvent(c.events[0]).(*proto.DamageNotifyEvent)
+		if !ok {
+			t.Fatalf("event %d, want DamageNotify", c.events[0][0])
+		}
+
+		got.Decode(proto.NewReader(c.order, c.events[0]))
+		c.events = c.events[1:]
+
+		if got.Timestamp == 0 {
+			t.Fatal("no timestamp")
+		}
+
+		got.Timestamp = 0
+		if *got != want {
+			t.Fatalf("event\n got %+v\nwant %+v", *got, want)
+		}
+	}
+
+	region := func(rects ...proto.Rectangle) proto.XFixesRegion {
+		id := proto.XFixesRegion(c.id())
+		c.ok(&proto.XFixesCreateRegionRequest{Region: id, Rectangles: rects})
+
+		return id
+	}
+
+	fetch := func(what string, id proto.XFixesRegion, want ...proto.Rectangle) {
+		t.Helper()
+
+		var reply proto.XFixesFetchRegionReply
+
+		c.reply(&proto.XFixesFetchRegionRequest{Region: id}, &reply)
+		if !slices.Equal(reply.Rectangles, want) {
+			t.Fatalf("%s: rectangles %+v", what, reply.Rectangles)
+		}
+	}
+
+	w := proto.Window(c.id())
+	c.ok(&proto.CreateWindowRequest{Wid: w, Parent: root, X: 5, Y: 4, Width: 20, Height: 10, ValueMask: proto.CWBackPixel, BackgroundPixel: 0x111111})
+	c.ok(&proto.MapWindowRequest{Window: w})
+
+	child := proto.Window(c.id())
+	c.ok(&proto.CreateWindowRequest{Wid: child, Parent: w, X: 10, Y: 5, Width: 4, Height: 4})
+	c.ok(&proto.MapWindowRequest{Window: child})
+
+	g := c.gc(proto.Drawable(w), proto.GCForeground, proto.CreateGCRequest{Foreground: 0x222222})
+	fill := func(d proto.Drawable, x, y int16, width, height uint16) {
+		t.Helper()
+		c.ok(&proto.PolyFillRectangleRequest{Drawable: d, Gc: g, Rectangles: []proto.Rectangle{{X: x, Y: y, Width: width, Height: height}}})
+	}
+
+	c.fail(&proto.DamageCreateRequest{Damage: proto.DamageDamage(c.id()), Drawable: proto.Drawable(w), Level: 4}, proto.BadValue)
+	c.fail(&proto.DamageCreateRequest{Damage: proto.DamageDamage(c.id()), Drawable: 0x999, Level: 0}, proto.BadDrawable)
+	c.fail(&proto.DamageDestroyRequest{Damage: 0x999}, proto.DamageBadDamage)
+
+	geometry := proto.Rectangle{X: 5, Y: 4, Width: 20, Height: 10}
+
+	some := proto.DamageDamage(c.id())
+	c.ok(&proto.DamageCreateRequest{Damage: some, Drawable: proto.Drawable(w), Level: proto.DamageReportLevelNonEmpty})
+	c.quiet()
+
+	fill(proto.Drawable(w), 2, 2, 5, 3)
+	notify(proto.DamageNotifyEvent{Level: proto.DamageReportLevelNonEmpty, Drawable: proto.Drawable(w), Damage: some,
+		Area: proto.Rectangle{Width: 20, Height: 10}, Geometry: geometry})
+	fill(proto.Drawable(w), 1, 1, 2, 2)
+	fill(proto.Drawable(child), 1, 1, 9, 2)
+	c.quiet()
+
+	parts := region()
+	c.ok(&proto.DamageSubtractRequest{Damage: some, Parts: parts})
+	fetch("everything drawn, the child's drawing included", parts,
+		proto.Rectangle{X: 1, Y: 1, Width: 2, Height: 1}, proto.Rectangle{X: 1, Y: 2, Width: 6, Height: 1},
+		proto.Rectangle{X: 2, Y: 3, Width: 5, Height: 2}, proto.Rectangle{X: 11, Y: 6, Width: 3, Height: 2})
+
+	fill(proto.Drawable(w), 30, 30, 5, 5)
+	c.quiet()
+	fill(proto.Drawable(w), 0, 0, 1, 1)
+	notify(proto.DamageNotifyEvent{Level: proto.DamageReportLevelNonEmpty, Drawable: proto.Drawable(w), Damage: some,
+		Area: proto.Rectangle{Width: 20, Height: 10}, Geometry: geometry})
+
+	c.ok(&proto.DamageSubtractRequest{Damage: some, Repair: region(proto.Rectangle{Width: 1, Height: 1})})
+	c.quiet()
+	fill(proto.Drawable(w), 0, 0, 2, 1)
+	notify(proto.DamageNotifyEvent{Level: proto.DamageReportLevelNonEmpty, Drawable: proto.Drawable(w), Damage: some,
+		Area: proto.Rectangle{Width: 20, Height: 10}, Geometry: geometry})
+	c.ok(&proto.DamageSubtractRequest{Damage: some, Repair: region(proto.Rectangle{Width: 1, Height: 1}), Parts: parts})
+	fetch("the repaired part", parts, proto.Rectangle{Width: 1, Height: 1})
+	notify(proto.DamageNotifyEvent{Level: proto.DamageReportLevelNonEmpty, Drawable: proto.Drawable(w), Damage: some,
+		Area: proto.Rectangle{Width: 20, Height: 10}, Geometry: geometry})
+	c.ok(&proto.DamageDestroyRequest{Damage: some})
+	c.fail(&proto.DamageDestroyRequest{Damage: some}, proto.DamageBadDamage)
+
+	pm := proto.Pixmap(c.id())
+	c.ok(&proto.CreatePixmapRequest{Pid: pm, Drawable: proto.Drawable(root), Width: 8, Height: 8, Depth: 24})
+
+	whole := proto.Rectangle{Width: 8, Height: 8}
+	delta := proto.DamageDamage(c.id())
+	c.ok(&proto.DamageCreateRequest{Damage: delta, Drawable: proto.Drawable(pm), Level: proto.DamageReportLevelDeltaRectangles})
+	fill(proto.Drawable(pm), 1, 1, 2, 2)
+	notify(proto.DamageNotifyEvent{Level: proto.DamageReportLevelDeltaRectangles, Drawable: proto.Drawable(pm), Damage: delta,
+		Area: proto.Rectangle{X: 1, Y: 1, Width: 2, Height: 2}, Geometry: whole})
+	fill(proto.Drawable(pm), 1, 1, 2, 2)
+	c.quiet()
+	fill(proto.Drawable(pm), 2, 2, 2, 2)
+	notify(proto.DamageNotifyEvent{Level: proto.DamageReportLevelDeltaRectangles | 0x80, Drawable: proto.Drawable(pm), Damage: delta,
+		Area: proto.Rectangle{X: 3, Y: 2, Width: 1, Height: 1}, Geometry: whole})
+	notify(proto.DamageNotifyEvent{Level: proto.DamageReportLevelDeltaRectangles, Drawable: proto.Drawable(pm), Damage: delta,
+		Area: proto.Rectangle{X: 2, Y: 3, Width: 2, Height: 1}, Geometry: whole})
+
+	c.ok(&proto.DamageSubtractRequest{Damage: delta, Repair: region(proto.Rectangle{Width: 8, Height: 3})})
+	notify(proto.DamageNotifyEvent{Level: proto.DamageReportLevelDeltaRectangles, Drawable: proto.Drawable(pm), Damage: delta,
+		Area: proto.Rectangle{X: 2, Y: 3, Width: 2, Height: 1}, Geometry: whole})
+	c.ok(&proto.DamageDestroyRequest{Damage: delta})
+
+	box := proto.DamageDamage(c.id())
+	c.ok(&proto.DamageCreateRequest{Damage: box, Drawable: proto.Drawable(pm), Level: proto.DamageReportLevelBoundingBox})
+	fill(proto.Drawable(pm), 1, 1, 2, 2)
+	notify(proto.DamageNotifyEvent{Level: proto.DamageReportLevelBoundingBox, Drawable: proto.Drawable(pm), Damage: box,
+		Area: proto.Rectangle{X: 1, Y: 1, Width: 2, Height: 2}, Geometry: whole})
+	fill(proto.Drawable(pm), 2, 2, 1, 1)
+	c.quiet()
+	fill(proto.Drawable(pm), 5, 6, 1, 1)
+	notify(proto.DamageNotifyEvent{Level: proto.DamageReportLevelBoundingBox, Drawable: proto.Drawable(pm), Damage: box,
+		Area: proto.Rectangle{X: 1, Y: 1, Width: 5, Height: 6}, Geometry: whole})
+	c.ok(&proto.DamageDestroyRequest{Damage: box})
+
+	raw := proto.DamageDamage(c.id())
+	c.ok(&proto.DamageCreateRequest{Damage: raw, Drawable: proto.Drawable(w), Level: proto.DamageReportLevelRawRectangles})
+
+	for range 2 {
+		fill(proto.Drawable(w), 3, 3, 2, 2)
+		notify(proto.DamageNotifyEvent{Level: proto.DamageReportLevelRawRectangles, Drawable: proto.Drawable(w), Damage: raw,
+			Area: proto.Rectangle{X: 3, Y: 3, Width: 2, Height: 2}, Geometry: geometry})
+	}
+
+	c.ok(&proto.DamageAddRequest{Drawable: proto.Drawable(w), Region: region(proto.Rectangle{X: 18, Y: 8, Width: 9, Height: 9})})
+	notify(proto.DamageNotifyEvent{Level: proto.DamageReportLevelRawRectangles, Drawable: proto.Drawable(w), Damage: raw,
+		Area: proto.Rectangle{X: 18, Y: 8, Width: 2, Height: 2}, Geometry: geometry})
+	c.fail(&proto.DamageAddRequest{Drawable: proto.Drawable(w), Region: 0x999}, proto.XFixesBadRegion)
+
+	c.ok(&proto.ClearAreaRequest{Window: w, X: 6, Y: 6, Width: 2, Height: 2})
+	notify(proto.DamageNotifyEvent{Level: proto.DamageReportLevelRawRectangles, Drawable: proto.Drawable(w), Damage: raw,
+		Area: proto.Rectangle{X: 6, Y: 6, Width: 2, Height: 2}, Geometry: geometry})
+
+	onRoot := proto.DamageDamage(c.id())
+	c.ok(&proto.DamageCreateRequest{Damage: onRoot, Drawable: proto.Drawable(root), Level: proto.DamageReportLevelRawRectangles})
+	c.ok(&proto.CompositeRedirectWindowRequest{Window: w, Update: proto.CompositeRedirectManual})
+	notify(proto.DamageNotifyEvent{Level: proto.DamageReportLevelRawRectangles, Drawable: proto.Drawable(w), Damage: raw,
+		Area: proto.Rectangle{Width: 20, Height: 10}, Geometry: geometry})
+	fill(proto.Drawable(w), 3, 3, 2, 2)
+	notify(proto.DamageNotifyEvent{Level: proto.DamageReportLevelRawRectangles, Drawable: proto.Drawable(w), Damage: raw,
+		Area: proto.Rectangle{X: 3, Y: 3, Width: 2, Height: 2}, Geometry: geometry})
+	c.quiet()
+
+	c.ok(&proto.DestroyWindowRequest{Window: w})
+	c.fail(&proto.DamageDestroyRequest{Damage: raw}, proto.DamageBadDamage)
+	c.ok(&proto.FreePixmapRequest{Pixmap: pm})
 }
 
 func TestClipboard(t *testing.T) {

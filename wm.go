@@ -1406,7 +1406,7 @@ func (m *wm) paint() {
 			continue
 		}
 
-		p := &painter{dst: &s.fb, clip: f.icon.vis, ox: f.icon.ox, oy: f.icon.oy, function: proto.GXCopy, planes: depthMask(s.fb.depth), fg: wmInactive, s: s}
+		p := &painter{dst: s.canvas(f.icon), clip: f.icon.vis, ox: f.icon.ox, oy: f.icon.oy, function: proto.GXCopy, planes: depthMask(s.fb.depth), fg: wmInactive, s: s}
 		p.base = p.clip
 		p.fill(rect{0, 0, wmIconWidth, wmTitle})
 		p.fg = wmText
@@ -1433,7 +1433,7 @@ func (m *wm) paint() {
 		}
 
 		width, height := int(f.win.width), int(f.win.height)
-		p := &painter{dst: &s.fb, clip: f.win.vis, ox: f.win.ox, oy: f.win.oy, function: proto.GXCopy, planes: depthMask(s.fb.depth), fg: color, s: s}
+		p := &painter{dst: s.canvas(f.win), clip: f.win.vis, ox: f.win.ox, oy: f.win.oy, function: proto.GXCopy, planes: depthMask(s.fb.depth), fg: color, s: s}
 		p.base = p.clip
 		p.fill(rect{0, 0, width, height})
 

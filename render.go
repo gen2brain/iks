@@ -9,6 +9,7 @@ type canvas struct {
 	height int
 	depth  uint8
 	pix    []uint32
+	dirt   rect
 }
 
 func newCanvas(width, height int, depth uint8) canvas {
@@ -116,7 +117,7 @@ func (p *painter) touch(r rect) bool {
 	}
 
 	if p.s != nil {
-		p.s.damaged(r)
+		p.s.touched(p.dst, r)
 	}
 
 	return true

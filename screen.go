@@ -40,7 +40,8 @@ func (s *Server) settle() {
 
 		if s.dirty {
 			s.dirty = false
-			s.layout(s.root, rectRegion(s.fb.bounds()), s.fb.bounds(), 0, 0)
+			s.raiseOverlay()
+			s.layout(s.root, &s.fb, rectRegion(s.fb.bounds()), s.fb.bounds(), 0, 0)
 			s.settleInput()
 
 			continue
@@ -54,21 +55,29 @@ func (s *Server) settle() {
 	if s.wm != nil {
 		s.wm.paint()
 	}
+
+	s.flush()
 }
 
 func (s *Server) hide(w *window) {
-	if w.vis.empty() && w.inner.empty() && w.edge.empty() && w.visibility == visibilityNone {
+	if w.cv == nil && w.visibility == visibilityNone {
 		return
 	}
 
-	w.vis, w.inner, w.edge, w.visibility = region{}, region{}, region{}, visibilityNone
+	s.unstore(w)
+
+	w.vis, w.inner, w.edge, w.whole, w.visibility, w.cv = region{}, region{}, region{}, region{}, visibilityNone, nil
 
 	for _, child := range w.children {
 		s.hide(child)
 	}
 }
 
-func (s *Server) layout(w *window, avail region, within rect, px, py int) {
+func (s *Server) layout(w *window, cv *canvas, avail region, within rect, px, py int) {
+	if w.cv != cv {
+		w.cv, w.discard = cv, true
+	}
+
 	full := w.outerRect(px, py)
 	ox, oy := full.x0+int(w.border), full.y0+int(w.border)
 	box := rect{ox, oy, ox + int(w.width), oy + int(w.height)}
@@ -91,8 +100,14 @@ func (s *Server) layout(w *window, avail region, within rect, px, py int) {
 			continue
 		}
 
-		s.layout(child, rest, box.intersect(within), ox, oy)
-		rest = rest.subtract(child.outline(ox+int(child.x)+int(child.border), oy+int(child.y)+int(child.border)))
+		shape := child.outline(ox+int(child.x)+int(child.border), oy+int(child.y)+int(child.border))
+
+		if !s.offscreen(child, cv, rest.intersect(shape), ox+int(child.x), oy+int(child.y)) {
+			s.unstore(child)
+			s.layout(child, cv, rest, box.intersect(within), ox, oy)
+		}
+
+		rest = rest.subtract(shape)
 	}
 
 	exposed, edgeExposed := rest, edge
@@ -102,7 +117,7 @@ func (s *Server) layout(w *window, avail region, within rect, px, py int) {
 		edgeExposed = edge.subtract(w.edge)
 	}
 
-	w.ox, w.oy, w.vis, w.inner, w.edge, w.discard = ox, oy, rest, inner, edge, false
+	w.ox, w.oy, w.vis, w.inner, w.edge, w.whole, w.discard = ox, oy, rest, inner, edge, outer, false
 
 	state := uint8(proto.VisibilityPartiallyObscured)
 
@@ -119,7 +134,7 @@ func (s *Server) layout(w *window, avail region, within rect, px, py int) {
 	}
 
 	if !edgeExposed.empty() {
-		s.paint(w.attr.border, edgeExposed, ox, oy)
+		s.paint(cv, w.attr.border, edgeExposed, ox, oy)
 	}
 
 	if !exposed.empty() {
@@ -128,20 +143,40 @@ func (s *Server) layout(w *window, avail region, within rect, px, py int) {
 	}
 }
 
-func (s *Server) paint(bg background, r region, tx, ty int) {
-	p := &painter{dst: &s.fb, clip: r, function: proto.GXCopy, planes: depthMask(s.fb.depth), fg: bg.pixel}
+func (s *Server) canvas(w *window) *canvas {
+	if w.cv != nil {
+		return w.cv
+	}
+
+	return &s.fb
+}
+
+func (s *Server) touched(cv *canvas, r rect) {
+	if cv == &s.fb {
+		s.damaged(r)
+	}
+
+	if len(s.damages) == 0 && len(s.stores) == 0 {
+		return
+	}
+
+	s.soil(cv, r)
+}
+
+func (s *Server) paint(cv *canvas, bg background, r region, tx, ty int) {
+	p := &painter{dst: cv, clip: r, function: proto.GXCopy, planes: depthMask(cv.depth), fg: bg.pixel, s: s}
 
 	if bg.kind == backPixmap {
 		p.style, p.tile, p.tx, p.ty = proto.FillStyleTiled, bg.tile, tx, ty
 	}
 
 	p.fill(r.bounds())
-	s.damaged(r.bounds())
 }
 
 func (s *Server) clear(w *window, r region) bool {
-	from := w
+	from, tx, ty := w, w.ox, w.oy
 	for from.attr.back.kind == backParentRelative && from.parent != nil {
+		tx, ty = tx-int(from.border)-int(from.x), ty-int(from.border)-int(from.y)
 		from = from.parent
 	}
 
@@ -149,7 +184,7 @@ func (s *Server) clear(w *window, r region) bool {
 		return false
 	}
 
-	s.paint(from.attr.back, r, from.ox, from.oy)
+	s.paint(s.canvas(w), from.attr.back, r, tx, ty)
 
 	return true
 }

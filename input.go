@@ -1544,7 +1544,7 @@ func (c *client) WarpPointer(q *proto.WarpPointerRequest) error {
 			height = int(src.height) - int(q.SrcY)
 		}
 
-		if px < int(q.SrcX) || py < int(q.SrcY) || px >= int(q.SrcX)+width || py >= int(q.SrcY)+height || !src.vis.contains(int(s.pointer.x), int(s.pointer.y)) && !src.inner.contains(int(s.pointer.x), int(s.pointer.y)) {
+		if px < int(q.SrcX) || py < int(q.SrcY) || px >= int(q.SrcX)+width || py >= int(q.SrcY)+height || !s.shows(src, int(s.pointer.x), int(s.pointer.y)) {
 			return nil
 		}
 	}

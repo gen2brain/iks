@@ -62,6 +62,16 @@ type window struct {
 	shapeSelects []*client
 	pictures     []*picture
 
+	redirects []redirect
+	subs      []redirect
+	store     *pixmap
+	host      *canvas
+	seen      region
+	sx, sy    int
+	auto      bool
+
+	cv         *canvas
+	whole      region
 	ox, oy     int
 	vis        region
 	inner      region
@@ -527,7 +537,7 @@ func (c *client) ChangeWindowAttributes(q *proto.ChangeWindowAttributesRequest) 
 	}
 
 	if q.ValueMask&(proto.CWBorderPixmap|proto.CWBorderPixel) != 0 && !w.edge.empty() {
-		c.s.paint(w.attr.border, w.edge, w.ox, w.oy)
+		c.s.paint(c.s.canvas(w), w.attr.border, w.edge, w.ox, w.oy)
 	}
 
 	return nil
@@ -599,6 +609,14 @@ func (s *Server) destroyTree(w *window) {
 	}
 
 	s.unwatch(nil, w)
+	s.unstore(w)
+	s.undamage(w)
+
+	if w == s.overlay {
+		s.overlay, s.overlayUsers = nil, nil
+	}
+
+	w.redirects, w.subs = nil, nil
 
 	s.forget(w)
 

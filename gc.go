@@ -57,7 +57,7 @@ func (s *Server) pixmap(id proto.Pixmap) (*pixmap, error) {
 func (s *Server) drawable(id proto.Drawable) (*canvas, *window, error) {
 	switch d := s.res[uint32(id)].(type) {
 	case *window:
-		return &s.fb, d, nil
+		return s.canvas(d), d, nil
 	case *pixmap:
 		return &d.canvas, nil, nil
 	}
@@ -582,6 +582,8 @@ func (s *Server) drop(id uint32) {
 		s.destroyAlarm(r)
 	case *syncFence:
 		s.destroyFence(r)
+	case *damage:
+		s.destroyDamage(r)
 	}
 
 	delete(s.res, id)
@@ -612,13 +614,12 @@ func (s *Server) painter(drawable proto.Drawable, id proto.Gcontext) (*painter, 
 	}
 
 	p := &painter{
-		meter: s,
-		dst:   cv, function: g.function, planes: g.planeMask & depthMask(depth), style: g.fillStyle,
+		meter: s, s: s,
+		dst: cv, function: g.function, planes: g.planeMask & depthMask(depth), style: g.fillStyle,
 		fg: g.fg, bg: g.bg, tile: g.tile, stipple: g.stipple, win: w,
 	}
 
 	if w != nil {
-		p.s = s
 		p.ox, p.oy = w.ox, w.oy
 		p.clip = w.vis
 

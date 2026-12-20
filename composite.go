@@ -521,9 +521,7 @@ func (s *Server) composite(op uint8, src, mask, dst *picture, sx, sy, mx, my, dx
 		return bad(proto.BadAlloc, 0)
 	}
 
-	if dst.win != nil {
-		s.damaged(b)
-	}
+	s.touched(dst.cv, b)
 
 	sx, sy, mx, my = sx-ox-dx, sy-oy-dy, mx-ox-dx, my-oy-dy
 	cols := b.x1 - b.x0

@@ -76,6 +76,10 @@ func formatDepth(id proto.RenderPictformat) (uint8, error) {
 
 func (s *Server) picture(id proto.RenderPicture) (*picture, error) {
 	if p, ok := s.res[uint32(id)].(*picture); ok {
+		if p.win != nil {
+			p.cv = s.canvas(p.win)
+		}
+
 		return p, nil
 	}
 
@@ -223,7 +227,7 @@ func (c *client) RenderCreatePicture(q *proto.RenderCreatePictureRequest) error 
 			return bad(proto.BadMatch, 0)
 		}
 
-		pic.cv, pic.win, have = &s.fb, d, d.depth
+		pic.cv, pic.win, have = s.canvas(d), d, d.depth
 	case *pixmap:
 		pic.cv, pic.pm, have = &d.canvas, d, d.depth
 	default:

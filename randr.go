@@ -147,6 +147,13 @@ func (s *Server) resize(width, height int) {
 
 	s.fb = fb
 	s.root.width, s.root.height = uint16(width), uint16(height)
+
+	if o := s.overlay; o != nil {
+		o.width, o.height = s.root.width, s.root.height
+		o.notify(func(event proto.Window) proto.Event {
+			return &proto.ConfigureNotifyEvent{Event: event, Window: o.id, Width: o.width, Height: o.height, OverrideRedirect: true}
+		})
+	}
 	s.pointer.x, s.pointer.y = min(s.pointer.x, int16(width-1)), min(s.pointer.y, int16(height-1))
 	s.damage = rect{}
 	s.damaged(fb.bounds())

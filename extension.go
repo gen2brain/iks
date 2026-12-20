@@ -23,6 +23,8 @@ var extensions = []struct {
 	{proto.XkbName, proto.XkbMajorOpcode, proto.XkbFirstEvent, proto.XkbFirstError},
 	{proto.RandRName, proto.RandRMajorOpcode, proto.RandRFirstEvent, proto.RandRFirstError},
 	{proto.SyncName, proto.SyncMajorOpcode, proto.SyncFirstEvent, proto.SyncFirstError},
+	{proto.CompositeName, proto.CompositeMajorOpcode, proto.CompositeFirstEvent, proto.CompositeFirstError},
+	{proto.DamageName, proto.DamageMajorOpcode, proto.DamageFirstEvent, proto.DamageFirstError},
 }
 
 func requestName(opcode, minor uint8) string {
@@ -49,6 +51,10 @@ func requestName(opcode, minor uint8) string {
 		name = proto.RandRRequestName(minor)
 	case proto.SyncMajorOpcode:
 		name = proto.SyncRequestName(minor)
+	case proto.CompositeMajorOpcode:
+		name = proto.CompositeRequestName(minor)
+	case proto.DamageMajorOpcode:
+		name = proto.DamageRequestName(minor)
 	default:
 		name = proto.RequestName(opcode)
 	}
@@ -98,6 +104,10 @@ func (c *client) extension(opcode, minor uint8, r *proto.Reader) error {
 		return proto.DispatchRandR(c, minor, r, c.w, uint16(c.seq))
 	case proto.SyncMajorOpcode:
 		return proto.DispatchSync(c, minor, r, c.w, uint16(c.seq))
+	case proto.CompositeMajorOpcode:
+		return proto.DispatchComposite(c, minor, r, c.w, uint16(c.seq))
+	case proto.DamageMajorOpcode:
+		return proto.DispatchDamage(c, minor, r, c.w, uint16(c.seq))
 	}
 
 	return bad(proto.BadRequest, 0)
