@@ -86,6 +86,7 @@ type Server struct {
 	clip         *clipboard
 	locals       []*local
 	spare        []uint32
+	shade        []float32
 	stale        bool
 	windows      int
 	bell         chan struct{}
@@ -516,6 +517,20 @@ func (s *Server) ring() {
 	case s.bell <- struct{}{}:
 	default:
 	}
+}
+
+func (s *Server) weights(n int) []float32 {
+	if n > maxScratch {
+		return make([]float32, n)
+	}
+
+	if cap(s.shade) < n {
+		s.shade = make([]float32, n)
+	}
+
+	clear(s.shade[:n])
+
+	return s.shade[:n]
 }
 
 func (s *Server) scratch(n int) []uint32 {

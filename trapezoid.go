@@ -176,13 +176,13 @@ func (s *Server) cover(op uint8, src, dst *picture, depth uint8, sx, sy int, ref
 	}
 
 	cv := &coverage{area: area, width: area.x1 - area.x0}
-	cv.a = make([]float32, (cv.width+1)*(area.y1-area.y0))
+	cv.a = s.weights((cv.width + 1) * (area.y1 - area.y0))
 
 	for _, o := range shapes {
 		cv.fill(o)
 	}
 
-	mask := newCanvas(cv.width, area.y1-area.y0, depth)
+	mask := canvas{width: cv.width, height: area.y1 - area.y0, depth: depth, pix: s.scratch(cv.width * (area.y1 - area.y0))}
 	top := float32(255)
 
 	switch depth {
