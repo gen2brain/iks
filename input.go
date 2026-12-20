@@ -1027,10 +1027,7 @@ func (s *Server) enqueue(in input) {
 func (s *Server) inject(in input) {
 	s.locked("input", func() {
 		if !s.closed {
-			s.syncInput()
-			s.dpmsLevel(proto.DPMSDPMSModeOn)
-			s.saverInput()
-			s.enqueue(in)
+			s.feed(in)
 			s.settle()
 			s.refreshCursor()
 		}

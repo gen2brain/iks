@@ -15,6 +15,8 @@ const (
 	xiLastEvent = proto.InputGeRawTouchEnd
 	xiAnyMods   = 1 << 31
 
+	noDeviceClass = 256
+
 	xiRawMasks = proto.InputXIEventMaskRawKeyPress | proto.InputXIEventMaskRawKeyRelease | proto.InputXIEventMaskRawButtonPress |
 		proto.InputXIEventMaskRawButtonRelease | proto.InputXIEventMaskRawMotion | proto.InputXIEventMaskRawTouchBegin |
 		proto.InputXIEventMaskRawTouchUpdate | proto.InputXIEventMaskRawTouchEnd
@@ -314,8 +316,10 @@ func (c *client) InputSelectExtensionEvent(q *proto.InputSelectExtensionEventReq
 		return err
 	}
 
-	if len(q.Classes) > 0 {
-		return bad(proto.InputBadClass, uint32(q.Classes[0]))
+	for _, class := range q.Classes {
+		if class>>8 != noDeviceClass {
+			return bad(proto.InputBadClass, uint32(class))
+		}
 	}
 
 	return nil

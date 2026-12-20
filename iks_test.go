@@ -3429,6 +3429,8 @@ func TestInput2(t *testing.T) {
 	}
 
 	c.fail(&proto.InputXIQueryVersionRequest{MajorVersion: 1}, proto.BadValue)
+	c.ok(&proto.InputSelectExtensionEventRequest{Window: root, Classes: []proto.InputEventClass{256<<8 | 15}})
+	c.fail(&proto.InputSelectExtensionEventRequest{Window: root, Classes: []proto.InputEventClass{256<<8 | 15, xiKeyboard<<8 | 1}}, proto.InputBadClass)
 
 	var devices proto.InputXIQueryDeviceReply
 
@@ -4940,6 +4942,144 @@ func TestVisuals(t *testing.T) {
 
 	if got := c.pixels(proto.Drawable(named), 0, 0, 1, 1); got[0] != 0x11223344 {
 		t.Fatalf("window pixmap %#x", got)
+	}
+}
+
+func TestFakeInput(t *testing.T) {
+	s := New(Config{Width: 100, Height: 100})
+	c := dial(t, s, binary.LittleEndian, nil)
+	d := dial(t, s, binary.BigEndian, nil)
+	root := c.setup.Roots[0].Root
+
+	var version proto.TestGetVersionReply
+
+	c.reply(&proto.TestGetVersionRequest{MajorVersion: 2, MinorVersion: 2}, &version)
+	if version.MajorVersion != 2 || version.MinorVersion != 2 {
+		t.Fatalf("version %+v", version)
+	}
+
+	w := c.window(root, 10, 10, 50, 50, proto.EventMaskKeyPress|proto.EventMaskKeyRelease|proto.EventMaskButtonPress|proto.EventMaskButtonRelease|proto.EventMaskPointerMotion)
+	c.ok(&proto.MapWindowRequest{Window: w})
+	c.ok(&proto.SetInputFocusRequest{Focus: w})
+
+	d.ok(&proto.TestFakeInputRequest{Type: proto.EvMotionNotify, RootX: 20, RootY: 30})
+	c.input(&proto.MotionNotifyEvent{Root: root, Event: w, RootX: 20, RootY: 30, EventX: 10, EventY: 20, SameScreen: true})
+	d.ok(&proto.TestFakeInputRequest{Type: proto.EvMotionNotify, Detail: 1, Root: root, RootX: 5, RootY: -4})
+	c.input(&proto.MotionNotifyEvent{Root: root, Event: w, RootX: 25, RootY: 26, EventX: 15, EventY: 16, SameScreen: true})
+
+	d.ok(&proto.TestFakeInputRequest{Type: proto.EvButtonPress, Detail: 1})
+	c.input(&proto.ButtonPressEvent{Detail: 1, Root: root, Event: w, RootX: 25, RootY: 26, EventX: 15, EventY: 16, SameScreen: true})
+	d.ok(&proto.TestFakeInputRequest{Type: proto.EvButtonRelease, Detail: 1})
+	c.input(&proto.ButtonReleaseEvent{Detail: 1, Root: root, Event: w, RootX: 25, RootY: 26, EventX: 15, EventY: 16, State: proto.KeyButMaskButton1, SameScreen: true})
+
+	d.ok(&proto.TestFakeInputRequest{Type: proto.EvKeyPress, Detail: 38})
+	c.input(&proto.KeyPressEvent{Detail: 38, Root: root, Event: w, RootX: 25, RootY: 26, EventX: 15, EventY: 16, SameScreen: true})
+
+	start := time.Now()
+	d.send(&proto.TestFakeInputRequest{Type: proto.EvKeyRelease, Detail: 38, Time: 300})
+	c.quiet()
+	d.sync()
+
+	if waited := time.Since(start); waited < 250*time.Millisecond {
+		t.Fatalf("the delayed release let the client go on after %v", waited)
+	}
+
+	c.input(&proto.KeyReleaseEvent{Detail: 38, Root: root, Event: w, RootX: 25, RootY: 26, EventX: 15, EventY: 16, SameScreen: true})
+
+	d.fail(&proto.TestFakeInputRequest{Type: proto.EvKeyPress, Detail: 3}, proto.BadValue)
+	d.fail(&proto.TestFakeInputRequest{Type: proto.EvButtonPress}, proto.BadValue)
+	d.fail(&proto.TestFakeInputRequest{Type: proto.EvButtonPress, Detail: 200}, proto.BadValue)
+	d.fail(&proto.TestFakeInputRequest{Type: proto.EvMotionNotify, Detail: 2}, proto.BadValue)
+	d.fail(&proto.TestFakeInputRequest{Type: proto.EvMotionNotify, Root: w}, proto.BadValue)
+	d.fail(&proto.TestFakeInputRequest{Type: proto.EvMotionNotify, Root: 99}, proto.BadWindow)
+	d.fail(&proto.TestFakeInputRequest{Type: proto.EvExpose}, proto.BadValue)
+	d.fail(&proto.TestFakeInputRequest{Type: proto.EvKeyPress, Detail: 38, Deviceid: 3}, proto.BadValue)
+
+	var same proto.TestCompareCursorReply
+
+	cu := proto.Cursor(c.id())
+	font := proto.Font(c.id())
+	c.ok(&proto.OpenFontRequest{Fid: font, Name: "cursor"})
+	c.ok(&proto.CreateGlyphCursorRequest{Cid: cu, SourceFont: font, MaskFont: font, SourceChar: 68, MaskChar: 69})
+
+	c.reply(&proto.TestCompareCursorRequest{Window: w, Cursor: proto.TestCursorNone}, &same)
+	if !same.Same {
+		t.Fatal("a window without a cursor does not compare to None")
+	}
+
+	c.reply(&proto.TestCompareCursorRequest{Window: w, Cursor: proto.TestCursorCurrent}, &same)
+	if !same.Same {
+		t.Fatal("the default cursor is not the current one")
+	}
+
+	c.ok(&proto.ChangeWindowAttributesRequest{Window: w, ValueMask: proto.CWCursor, Cursor: cu})
+
+	for cursor, want := range map[proto.Cursor]bool{cu: true, proto.TestCursorNone: false, proto.TestCursorCurrent: true} {
+		c.reply(&proto.TestCompareCursorRequest{Window: w, Cursor: cursor}, &same)
+		if same.Same != want {
+			t.Fatalf("cursor %d: %v", cursor, same.Same)
+		}
+	}
+
+	c.fail(&proto.TestCompareCursorRequest{Window: w, Cursor: 77}, proto.BadCursor)
+
+	d.ok(&proto.TestGrabControlRequest{Impervious: true})
+	c.ok(&proto.GrabServerRequest{})
+	d.ok(&proto.TestFakeInputRequest{Type: proto.EvKeyPress, Detail: 39})
+	c.input(&proto.KeyPressEvent{Detail: 39, Root: root, Event: w, RootX: 25, RootY: 26, EventX: 15, EventY: 16, SameScreen: true})
+	c.ok(&proto.UngrabServerRequest{})
+}
+
+func TestXinerama(t *testing.T) {
+	s := New(Config{Width: 300, Height: 200})
+	c := dial(t, s, binary.BigEndian, nil)
+	root := c.setup.Roots[0].Root
+
+	var version proto.XineramaQueryVersionReply
+
+	c.reply(&proto.XineramaQueryVersionRequest{Major: 1, MinorField: 1}, &version)
+	if version.Major != 1 || version.Minor != 1 {
+		t.Fatalf("version %+v", version)
+	}
+
+	var active proto.XineramaIsActiveReply
+
+	c.reply(&proto.XineramaIsActiveRequest{}, &active)
+	if active.State != 1 {
+		t.Fatal("not active")
+	}
+
+	var state proto.XineramaGetStateReply
+
+	c.reply(&proto.XineramaGetStateRequest{Window: root}, &state)
+	if state.State != 1 || state.Window != root {
+		t.Fatalf("state %+v", state)
+	}
+
+	var count proto.XineramaGetScreenCountReply
+
+	c.reply(&proto.XineramaGetScreenCountRequest{Window: root}, &count)
+	if count.ScreenCount != 1 || count.Window != root {
+		t.Fatalf("count %+v", count)
+	}
+
+	var size proto.XineramaGetScreenSizeReply
+
+	c.reply(&proto.XineramaGetScreenSizeRequest{Window: root}, &size)
+	if size != (proto.XineramaGetScreenSizeReply{Width: 300, Height: 200, Window: root}) {
+		t.Fatalf("size %+v", size)
+	}
+
+	c.fail(&proto.XineramaGetScreenSizeRequest{Window: root, Screen: 1}, proto.BadValue)
+	c.fail(&proto.XineramaGetStateRequest{Window: 99}, proto.BadWindow)
+
+	var screens proto.XineramaQueryScreensReply
+
+	s.Resize(400, 250)
+	c.reply(&proto.XineramaQueryScreensRequest{}, &screens)
+
+	if !slices.Equal(screens.ScreenInfo, []proto.XineramaScreenInfo{{Width: 400, Height: 250}}) {
+		t.Fatalf("screens %+v", screens.ScreenInfo)
 	}
 }
 

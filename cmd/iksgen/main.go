@@ -460,7 +460,12 @@ func (g *gen) items(n *node) []item {
 
 		switch c.tag() {
 		case "field", "exprfield":
-			items = append(items, item{kind: "field", name: c.attr("name"), typ: c.attr("type")})
+			name := c.attr("name")
+			if n.tag() == "request" && (name == "minor" || name == "opcode") {
+				name += "_field"
+			}
+
+			items = append(items, item{kind: "field", name: name, typ: c.attr("type")})
 		case "pad":
 			it := item{kind: "pad"}
 			it.bytes, _ = strconv.Atoi(c.attr("bytes"))

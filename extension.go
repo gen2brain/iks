@@ -28,6 +28,8 @@ var extensions = []struct {
 	{proto.DPMSName, proto.DPMSMajorOpcode, proto.DPMSFirstEvent, proto.DPMSFirstError},
 	{proto.ResName, proto.ResMajorOpcode, proto.ResFirstEvent, proto.ResFirstError},
 	{proto.ScreenSaverName, proto.ScreenSaverMajorOpcode, proto.ScreenSaverFirstEvent, proto.ScreenSaverFirstError},
+	{proto.TestName, proto.TestMajorOpcode, proto.TestFirstEvent, proto.TestFirstError},
+	{proto.XineramaName, proto.XineramaMajorOpcode, proto.XineramaFirstEvent, proto.XineramaFirstError},
 }
 
 func requestName(opcode, minor uint8) string {
@@ -64,6 +66,10 @@ func requestName(opcode, minor uint8) string {
 		name = proto.ResRequestName(minor)
 	case proto.ScreenSaverMajorOpcode:
 		name = proto.ScreenSaverRequestName(minor)
+	case proto.TestMajorOpcode:
+		name = proto.TestRequestName(minor)
+	case proto.XineramaMajorOpcode:
+		name = proto.XineramaRequestName(minor)
 	default:
 		name = proto.RequestName(opcode)
 	}
@@ -123,6 +129,10 @@ func (c *client) extension(opcode, minor uint8, r *proto.Reader) error {
 		return proto.DispatchRes(c, minor, r, c.w, uint16(c.seq))
 	case proto.ScreenSaverMajorOpcode:
 		return proto.DispatchScreenSaver(c, minor, r, c.w, uint16(c.seq))
+	case proto.TestMajorOpcode:
+		return proto.DispatchTest(c, minor, r, c.w, uint16(c.seq))
+	case proto.XineramaMajorOpcode:
+		return proto.DispatchXinerama(c, minor, r, c.w, uint16(c.seq))
 	}
 
 	return bad(proto.BadRequest, 0)

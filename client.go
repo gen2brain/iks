@@ -29,6 +29,8 @@ type client struct {
 	gone          bool
 	retained      bool
 	await         *syncAwait
+	asleep        bool
+	impervious    bool
 	priority      int32
 	closeDown     uint8
 	saveSet       []saved
@@ -188,7 +190,7 @@ func (c *client) read() error {
 		s := c.s
 		s.mu.Lock()
 
-		for (s.grabber != nil && s.grabber != c || c.await != nil) && !c.gone {
+		for (s.grabber != nil && s.grabber != c && !c.impervious || c.await != nil || c.asleep) && !c.gone {
 			s.grab.Wait()
 		}
 
