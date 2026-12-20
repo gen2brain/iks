@@ -2,6 +2,7 @@ package iks
 
 import (
 	"fmt"
+	"math"
 	"slices"
 
 	"github.com/gen2brain/iks/internal/proto"
@@ -35,6 +36,16 @@ type randr struct {
 	changed   proto.Timestamp
 	config    proto.Timestamp
 	selectors []rrSelect
+	mmWidth   uint16
+	mmHeight  uint16
+}
+
+func (s *Server) screenMM() (uint16, uint16) {
+	if s.rr.mmWidth != 0 {
+		return s.rr.mmWidth, s.rr.mmHeight
+	}
+
+	return s.mm(int(s.root.width)), s.mm(int(s.root.height))
 }
 
 func (rr *randr) mode(id proto.RandRMode) int {
@@ -86,6 +97,18 @@ func (s *Server) rrSelected(bit uint16) []rrSelect {
 	return out
 }
 
+func (s *Server) rrScreenNotify() {
+	rr := &s.rr
+	mmWidth, mmHeight := s.screenMM()
+
+	for _, sel := range s.rrSelected(proto.RandRNotifyMaskScreenChange) {
+		sel.c.send(&proto.RandRScreenChangeNotifyEvent{
+			Rotation: proto.RandRRotationRotate0, Timestamp: rr.changed, ConfigTimestamp: rr.config, Root: rootID, RequestWindow: sel.window,
+			SizeID: uint16(rr.current), Width: s.root.width, Height: s.root.height, Mwidth: mmWidth, Mheight: mmHeight,
+		})
+	}
+}
+
 func (s *Server) rrNotify(added bool) {
 	rr := &s.rr
 	now := s.now()
@@ -93,12 +116,7 @@ func (s *Server) rrNotify(added bool) {
 	width, height := s.root.width, s.root.height
 	mode := modeBase + proto.RandRMode(rr.current)
 
-	for _, sel := range s.rrSelected(proto.RandRNotifyMaskScreenChange) {
-		sel.c.send(&proto.RandRScreenChangeNotifyEvent{
-			Rotation: proto.RandRRotationRotate0, Timestamp: now, ConfigTimestamp: now, Root: rootID, RequestWindow: sel.window,
-			SizeID: uint16(rr.current), Width: width, Height: height, Mwidth: s.mm(int(width)), Mheight: s.mm(int(height)),
-		})
-	}
+	s.rrScreenNotify()
 
 	note := func(bit uint16, code uint8, body func(proto.Window) interface{ Write(*proto.Writer) }) {
 		for _, sel := range s.rrSelected(bit) {
@@ -160,6 +178,7 @@ func (s *Server) resize(width, height int) {
 	s.dirty = true
 
 	s.root.send(proto.EventMaskStructureNotify, &proto.ConfigureNotifyEvent{Event: rootID, Window: rootID, Width: uint16(width), Height: uint16(height)})
+	s.rr.mmWidth, s.rr.mmHeight = 0, 0
 	s.rrNotify(s.rr.use(width, height))
 
 	if s.wm != nil {
@@ -308,6 +327,17 @@ func (c *client) RandRSetScreenSize(q *proto.RandRSetScreenSizeRequest) error {
 
 	if q.MmWidth == 0 || q.MmHeight == 0 {
 		return bad(proto.BadValue, 0)
+	}
+
+	if q.MmWidth > math.MaxUint16 || q.MmHeight > math.MaxUint16 {
+		return bad(proto.BadValue, max(q.MmWidth, q.MmHeight))
+	}
+
+	mmWidth, mmHeight := c.s.screenMM()
+	if uint16(q.MmWidth) != mmWidth || uint16(q.MmHeight) != mmHeight {
+		c.s.rr.mmWidth, c.s.rr.mmHeight = uint16(q.MmWidth), uint16(q.MmHeight)
+		c.s.rr.changed = c.s.now()
+		c.s.rrScreenNotify()
 	}
 
 	return nil

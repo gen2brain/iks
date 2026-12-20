@@ -389,5 +389,5 @@ func (c *client) SetAccessControl(q *proto.SetAccessControlRequest) error {
 }
 
 func (c *client) GetFontPath(q *proto.GetFontPathRequest) (*proto.GetFontPathReply, error) {
-	return &proto.GetFontPathReply{}, nil
+	return &proto.GetFontPathReply{Path: []proto.Str{{Name: builtinFonts}}}, nil
 }

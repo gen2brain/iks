@@ -211,7 +211,7 @@ var protocols = []protocol{
 	{"XFIXES", true, NewXFixesRequest, NewXFixesReply, NewXFixesEvent, XFixesRequestName, 35, 6, 2, nil, 0, nil, 0},
 	{"Generic Event Extension", true, NewGenericEventRequest, NewGenericEventReply, NewGenericEventEvent, GenericEventRequestName, 1, 1, 0, nil, 0, nil, 0},
 	{"XInputExtension", true, NewInputRequest, NewInputReply, NewInputEvent, InputRequestName, 61, 33, 17, NewInputGenericEvent, 32, nil, 0},
-	{"XKEYBOARD", true, NewXkbRequest, NewXkbReply, NewXkbEvent, XkbRequestName, 24, 14, 0, nil, 0, NewXkbSubEvent, 12},
+	{"XKEYBOARD", true, NewXkbRequest, NewXkbReply, NewXkbEvent, XkbRequestName, 25, 15, 0, nil, 0, NewXkbSubEvent, 12},
 	{"RANDR", true, NewRandRRequest, NewRandRReply, NewRandREvent, RandRRequestName, 45, 26, 2, nil, 0, nil, 0},
 }
 

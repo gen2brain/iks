@@ -1531,6 +1531,7 @@ const (
 	XkbOpSetNamedIndicator = 16
 	XkbOpGetNames          = 17
 	XkbOpSetNames          = 18
+	XkbOpGetGeometry       = 19
 	XkbOpPerClientFlags    = 21
 	XkbOpListComponents    = 22
 	XkbOpGetKbdByName      = 23
@@ -3460,6 +3461,84 @@ func (v *XkbSetNamesRequest) Encode(w *Writer) {
 	w.EndRequest(start)
 }
 
+type XkbGetGeometryRequest struct {
+	DeviceSpec XkbDeviceSpec
+	Name       Atom
+}
+
+func (v *XkbGetGeometryRequest) Opcode() uint8 { return XkbMajorOpcode }
+
+func (v *XkbGetGeometryRequest) Minor() uint8 { return XkbOpGetGeometry }
+
+func (v *XkbGetGeometryRequest) Decode(r *Reader, _ uint8) {
+	v.DeviceSpec = XkbDeviceSpec(r.U16())
+	r.Skip(2)
+	v.Name = Atom(r.U32())
+}
+
+func (v *XkbGetGeometryRequest) Encode(w *Writer) {
+	start := w.BeginRequest(XkbMajorOpcode, XkbOpGetGeometry)
+	w.U16(uint16(v.DeviceSpec))
+	w.Zero(2)
+	w.U32(uint32(v.Name))
+	w.EndRequest(start)
+}
+
+type XkbGetGeometryReply struct {
+	DeviceID      uint8
+	Name          Atom
+	Found         bool
+	WidthMM       uint16
+	HeightMM      uint16
+	NProperties   uint16
+	NColors       uint16
+	NShapes       uint16
+	NSections     uint16
+	NDoodads      uint16
+	NKeyAliases   uint16
+	BaseColorNdx  uint8
+	LabelColorNdx uint8
+}
+
+func (v *XkbGetGeometryReply) Encode(w *Writer, seq uint16) {
+	start := w.BeginReply(v.DeviceID, seq)
+	w.U32(uint32(v.Name))
+	w.Bool(v.Found)
+	w.Zero(1)
+	w.U16(v.WidthMM)
+	w.U16(v.HeightMM)
+	w.U16(v.NProperties)
+	w.U16(v.NColors)
+	w.U16(v.NShapes)
+	w.U16(v.NSections)
+	w.U16(v.NDoodads)
+	w.U16(v.NKeyAliases)
+	w.U8(v.BaseColorNdx)
+	w.U8(v.LabelColorNdx)
+	w.EndReply(start)
+}
+
+func (v *XkbGetGeometryReply) Decode(r *Reader) {
+	r.Skip(1)
+	data := r.U8()
+	r.Skip(2)
+	r.Skip(4)
+	v.DeviceID = data
+	v.Name = Atom(r.U32())
+	v.Found = r.U8() != 0
+	r.Skip(1)
+	v.WidthMM = r.U16()
+	v.HeightMM = r.U16()
+	v.NProperties = r.U16()
+	v.NColors = r.U16()
+	v.NShapes = r.U16()
+	v.NSections = r.U16()
+	v.NDoodads = r.U16()
+	v.NKeyAliases = r.U16()
+	v.BaseColorNdx = r.U8()
+	v.LabelColorNdx = r.U8()
+}
+
 type XkbPerClientFlagsRequest struct {
 	DeviceSpec      XkbDeviceSpec
 	Change          uint32
@@ -5147,6 +5226,7 @@ type XkbHandler interface {
 	XkbSetNamedIndicator(q *XkbSetNamedIndicatorRequest) error
 	XkbGetNames(q *XkbGetNamesRequest) (*XkbGetNamesReply, error)
 	XkbSetNames(q *XkbSetNamesRequest) error
+	XkbGetGeometry(q *XkbGetGeometryRequest) (*XkbGetGeometryReply, error)
 	XkbPerClientFlags(q *XkbPerClientFlagsRequest) (*XkbPerClientFlagsReply, error)
 	XkbListComponents(q *XkbListComponentsRequest) (*XkbListComponentsReply, error)
 	XkbGetKbdByName(q *XkbGetKbdByNameRequest) (*XkbGetKbdByNameReply, error)
@@ -5384,6 +5464,23 @@ func DispatchXkb(h XkbHandler, opcode uint8, r *Reader, w *Writer, seq uint16) e
 		}
 
 		return h.XkbSetNames(&q)
+	case XkbOpGetGeometry:
+		var q XkbGetGeometryRequest
+		q.Decode(r, data)
+		if !r.Done() {
+			return ErrLength
+		}
+
+		reply, err := h.XkbGetGeometry(&q)
+		if err != nil {
+			return err
+		}
+
+		if reply != nil {
+			reply.Encode(w, seq)
+		}
+
+		return nil
 	case XkbOpPerClientFlags:
 		var q XkbPerClientFlagsRequest
 		q.Decode(r, data)
@@ -5520,6 +5617,8 @@ func NewXkbRequest(opcode uint8) Request {
 		return &XkbGetNamesRequest{}
 	case XkbOpSetNames:
 		return &XkbSetNamesRequest{}
+	case XkbOpGetGeometry:
+		return &XkbGetGeometryRequest{}
 	case XkbOpPerClientFlags:
 		return &XkbPerClientFlagsRequest{}
 	case XkbOpListComponents:
@@ -5557,6 +5656,8 @@ func NewXkbReply(opcode uint8) Reply {
 		return &XkbGetNamedIndicatorReply{}
 	case XkbOpGetNames:
 		return &XkbGetNamesReply{}
+	case XkbOpGetGeometry:
+		return &XkbGetGeometryReply{}
 	case XkbOpPerClientFlags:
 		return &XkbPerClientFlagsReply{}
 	case XkbOpListComponents:
@@ -5610,6 +5711,8 @@ func XkbRequestName(opcode uint8) string {
 		return "XkbGetNames"
 	case XkbOpSetNames:
 		return "XkbSetNames"
+	case XkbOpGetGeometry:
+		return "XkbGetGeometry"
 	case XkbOpPerClientFlags:
 		return "XkbPerClientFlags"
 	case XkbOpListComponents:

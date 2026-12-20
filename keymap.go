@@ -417,7 +417,7 @@ func (c *client) SetPointerMapping(q *proto.SetPointerMappingRequest) (*proto.Se
 
 func (c *client) GetKeyboardControl(q *proto.GetKeyboardControlRequest) (*proto.GetKeyboardControlReply, error) {
 	reply := c.s.keys.control
-	reply.LedMask |= c.s.keys.indicators()
+	reply.LedMask = c.s.keys.leds()
 
 	return &reply, nil
 }
@@ -500,6 +500,9 @@ func (c *client) ChangeKeyboardControl(q *proto.ChangeKeyboardControlRequest) er
 	}
 
 	if mask&proto.KBLedMode != 0 {
+		before := c.s.keys.leds()
+		defer c.s.ledsChanged(before)
+
 		leds := ^uint32(0)
 		if mask&proto.KBLed != 0 {
 			leds = 1 << (q.Led - 1)

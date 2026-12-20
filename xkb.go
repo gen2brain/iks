@@ -3,6 +3,7 @@ package iks
 import (
 	"fmt"
 	"math/bits"
+	"slices"
 	"unicode"
 
 	"github.com/gen2brain/iks/internal/proto"
@@ -228,6 +229,22 @@ func (kb *keyboard) indicators() uint32 {
 	return kb.indicatorsFor(kb.locked)
 }
 
+func (kb *keyboard) leds() uint32 {
+	return kb.control.LedMask | kb.indicators()
+}
+
+func (s *Server) ledsChanged(before uint32) {
+	now := s.keys.leds()
+	if now == before {
+		return
+	}
+
+	note := &proto.XkbIndicatorStateNotifyEvent{Time: s.now(), DeviceID: xiKeyboard, State: now, StateChanged: now ^ before}
+	for _, c := range s.xkbSelected(proto.XkbSubIndicatorStateNotify, now^before) {
+		c.send(note)
+	}
+}
+
 func (kb *keyboard) indicatorsFor(locked uint8) uint32 {
 	_, _, vmods := kb.modmap()
 
@@ -337,15 +354,7 @@ func (s *Server) xkbStateNotify(old xkbState, keycode uint8, eventType, major, m
 		c.send(ev)
 	}
 
-	now, before := s.keys.indicatorsFor(st.locked), s.keys.indicatorsFor(old.locked)
-	if now == before {
-		return
-	}
-
-	note := &proto.XkbIndicatorStateNotifyEvent{Time: s.now(), DeviceID: xiKeyboard, State: now, StateChanged: now ^ before}
-	for _, c := range s.xkbSelected(proto.XkbSubIndicatorStateNotify, now^before) {
-		c.send(note)
-	}
+	s.ledsChanged(s.keys.control.LedMask | s.keys.indicatorsFor(old.locked))
 }
 
 func (s *Server) xkbKeyState(code uint8, down, repeat bool) {
@@ -816,6 +825,24 @@ func (kb *keyboard) keyTypes() []proto.XkbKeyType {
 	return types
 }
 
+func xkbInterprets() []proto.XkbSymInterpret {
+	const none = 0xff
+
+	list := make([]proto.XkbSymInterpret, 0, 5)
+
+	for _, sym := range []proto.Keysym{symCapsLock, symShiftLock, symNumLock, symScrollLock} {
+		list = append(list, proto.XkbSymInterpret{
+			Sym: sym, Match: proto.XkbSymInterpretMatchAnyOfOrNone, VirtualMod: none,
+			Action: proto.XkbSIAction{Type: proto.XkbSATypeLockMods, Data: [7]uint8{proto.XkbSAUseModMapMods}},
+		})
+	}
+
+	return append(list, proto.XkbSymInterpret{
+		Mods: 0xff, Match: proto.XkbSymInterpretMatchAnyOf, VirtualMod: none,
+		Action: proto.XkbSIAction{Type: proto.XkbSATypeSetMods, Data: [7]uint8{proto.XkbSAUseModMapMods}},
+	})
+}
+
 func (kb *keyboard) action(code int, mods uint8) proto.XkbAction {
 	kind := uint8(proto.XkbSATypeSetMods)
 	if kb.lockMods(uint8(code)) != 0 {
@@ -961,11 +988,19 @@ func (c *client) XkbGetCompatMap(q *proto.XkbGetCompatMapRequest) (*proto.XkbGet
 		return nil, err
 	}
 
-	if !q.GetAllSI && q.NSI != 0 {
-		return nil, bad(proto.BadValue, uint32(q.FirstSI)+uint32(q.NSI))
+	interprets := xkbInterprets()
+	first, count := int(q.FirstSI), int(q.NSI)
+
+	if q.GetAllSI {
+		first, count = 0, len(interprets)
 	}
 
-	reply := &proto.XkbGetCompatMapReply{DeviceID: xiKeyboard, GroupsRtrn: q.Groups & 0xf}
+	if first+count > len(interprets) {
+		return nil, bad(proto.BadValue, uint32(first+count))
+	}
+
+	reply := &proto.XkbGetCompatMapReply{DeviceID: xiKeyboard, GroupsRtrn: q.Groups & 0xf, FirstSIRtrn: uint16(first), NTotalSI: uint16(len(interprets))}
+	reply.SiRtrn = interprets[first : first+count]
 	reply.GroupRtrn = make([]proto.XkbModDef, bits.OnesCount8(reply.GroupsRtrn))
 
 	return reply, nil
@@ -976,7 +1011,7 @@ func (c *client) XkbGetIndicatorState(q *proto.XkbGetIndicatorStateRequest) (*pr
 		return nil, err
 	}
 
-	return &proto.XkbGetIndicatorStateReply{DeviceID: xiKeyboard, State: c.s.keys.indicators()}, nil
+	return &proto.XkbGetIndicatorStateReply{DeviceID: xiKeyboard, State: c.s.keys.leds()}, nil
 }
 
 func (c *client) XkbGetIndicatorMap(q *proto.XkbGetIndicatorMapRequest) (*proto.XkbGetIndicatorMapReply, error) {
@@ -1030,7 +1065,7 @@ func (c *client) XkbGetNamedIndicator(q *proto.XkbGetNamedIndicatorRequest) (*pr
 
 		m := c.s.keys.indicatorMap(i)
 
-		reply.Found, reply.Ndx, reply.On = true, uint8(i), c.s.keys.indicators()&(1<<i) != 0
+		reply.Found, reply.Ndx, reply.On = true, uint8(i), c.s.keys.leds()&(1<<i) != 0
 		reply.MapFlags, reply.MapWhichGroups, reply.MapGroups, reply.MapWhichMods = m.Flags, m.WhichGroups, m.Groups, m.WhichMods
 		reply.MapMods, reply.MapRealMods, reply.MapVmod, reply.MapCtrls = m.Mods, m.RealMods, m.Vmods, m.Ctrls
 	}
@@ -1226,7 +1261,60 @@ func (c *client) XkbSetIndicatorMap(q *proto.XkbSetIndicatorMapRequest) error {
 }
 
 func (c *client) XkbSetNamedIndicator(q *proto.XkbSetNamedIndicatorRequest) error {
-	return c.xkbUnsupported(q.DeviceSpec)
+	s := c.s
+
+	if err := c.xkbDevice(q.DeviceSpec); err != nil {
+		return err
+	}
+
+	if q.LedClass != proto.XkbLedClassDfltXIClass && q.LedClass != proto.XkbLedClassKbdFeedbackClass {
+		return bad(proto.XkbBadKeyboard, proto.XkbErrorBadClass<<24|uint32(q.LedClass))
+	}
+
+	if q.LedID != proto.XkbIDDfltXIId && q.LedID != 0 {
+		return bad(proto.XkbBadKeyboard, proto.XkbErrorBadId<<24|uint32(q.LedID))
+	}
+
+	if err := s.atom(q.Indicator); err != nil {
+		return err
+	}
+
+	led := slices.IndexFunc(xkbIndicatorNames[:], func(name string) bool { return s.atomIDs[name] == q.Indicator })
+	if led < 0 && !q.CreateMap {
+		return nil
+	}
+
+	if led < 0 || q.SetMap {
+		return bad(proto.BadImplementation, 0)
+	}
+
+	if q.SetState {
+		before := s.keys.leds()
+
+		if q.On {
+			s.keys.control.LedMask |= 1 << led
+		} else {
+			s.keys.control.LedMask &^= 1 << led
+		}
+
+		s.ledsChanged(before)
+	}
+
+	return nil
+}
+
+func (c *client) XkbGetGeometry(q *proto.XkbGetGeometryRequest) (*proto.XkbGetGeometryReply, error) {
+	if err := c.xkbDevice(q.DeviceSpec); err != nil {
+		return nil, err
+	}
+
+	if q.Name != 0 {
+		if err := c.s.atom(q.Name); err != nil {
+			return nil, err
+		}
+	}
+
+	return &proto.XkbGetGeometryReply{DeviceID: xiKeyboard, Name: q.Name}, nil
 }
 
 func (c *client) XkbSetNames(q *proto.XkbSetNamesRequest) error {

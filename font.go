@@ -526,9 +526,13 @@ func (c *client) ListFontsWithInfo(q *proto.ListFontsWithInfoRequest) (*proto.Li
 	return &proto.ListFontsWithInfoReply{}, nil
 }
 
+const builtinFonts = "built-ins"
+
 func (c *client) SetFontPath(q *proto.SetFontPathRequest) error {
-	if len(q.Font) != 0 {
-		return bad(proto.BadValue, 0)
+	for _, element := range q.Font {
+		if element.Name != builtinFonts {
+			return bad(proto.BadValue, 0)
+		}
 	}
 
 	return nil

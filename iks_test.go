@@ -359,7 +359,7 @@ func TestAtoms(t *testing.T) {
 	}
 
 	a := c.atom("_NET_WM_NAME")
-	if a != 69 || c.atom("_NET_WM_NAME") != a || c.atom("UTF8_STRING") != 70 {
+	if a != 70 || c.atom("_NET_WM_NAME") != a || c.atom("UTF8_STRING") != 71 {
 		t.Fatalf("new atoms start at %d", a)
 	}
 
@@ -370,7 +370,7 @@ func TestAtoms(t *testing.T) {
 		t.Fatalf("OnlyIfExists created atom %d", reply.Atom)
 	}
 
-	c.fail(&proto.GetAtomNameRequest{Atom: 71}, proto.BadAtom)
+	c.fail(&proto.GetAtomNameRequest{Atom: 72}, proto.BadAtom)
 	c.fail(&proto.GetAtomNameRequest{Atom: 0}, proto.BadAtom)
 }
 
@@ -1594,6 +1594,17 @@ func TestFonts(t *testing.T) {
 	if len(list.Names) != 2 || list.Names[0].Name != "-misc-fixed-medium-r-semicondensed--13-120-75-75-c-60-iso8859-1" {
 		t.Fatalf("fonts %+v", list.Names)
 	}
+
+	var path proto.GetFontPathReply
+
+	c.reply(&proto.GetFontPathRequest{}, &path)
+	if !slices.Equal(path.Path, []proto.Str{{Name: "built-ins"}}) {
+		t.Fatalf("font path %+v", path.Path)
+	}
+
+	c.ok(&proto.SetFontPathRequest{Font: path.Path})
+	c.ok(&proto.SetFontPathRequest{})
+	c.fail(&proto.SetFontPathRequest{Font: []proto.Str{{Name: "/usr/share/fonts/misc"}}}, proto.BadValue)
 
 	c.reply(&proto.ListFontsRequest{MaxNames: 1, Pattern: "*"}, &list)
 	if len(list.Names) != 1 || list.Names[0].Name != "fixed" {
@@ -3750,9 +3761,17 @@ func TestKeyboardExtension(t *testing.T) {
 	var compat proto.XkbGetCompatMapReply
 
 	c.reply(&proto.XkbGetCompatMapRequest{DeviceSpec: xiKeyboard, Groups: 3, GetAllSI: true}, &compat)
-	if compat.GroupsRtrn != 3 || len(compat.GroupRtrn) != 2 || compat.NTotalSI != 0 {
+	if compat.GroupsRtrn != 3 || len(compat.GroupRtrn) != 2 || compat.NTotalSI != 5 || len(compat.SiRtrn) != 5 ||
+		compat.SiRtrn[0].Action.Type != proto.XkbSATypeLockMods || compat.SiRtrn[4].Action.Type != proto.XkbSATypeSetMods || compat.SiRtrn[4].Mods != 0xff {
 		t.Fatalf("GetCompatMap %+v", compat)
 	}
+
+	c.reply(&proto.XkbGetCompatMapRequest{DeviceSpec: xiKeyboard, FirstSI: 4, NSI: 1}, &compat)
+	if len(compat.SiRtrn) != 1 || compat.FirstSIRtrn != 4 || compat.SiRtrn[0].Sym != 0 {
+		t.Fatalf("GetCompatMap from 4: %+v", compat)
+	}
+
+	c.fail(&proto.XkbGetCompatMapRequest{DeviceSpec: xiKeyboard, FirstSI: 4, NSI: 2}, proto.BadValue)
 
 	var leds proto.XkbGetIndicatorMapReply
 
@@ -3864,6 +3883,48 @@ func TestKeyboardExtension(t *testing.T) {
 	unlocked.RequestMajor, unlocked.RequestMinor = proto.XkbMajorOpcode, proto.XkbOpLatchLockState
 	c.input(unlocked)
 	c.input(&proto.XkbIndicatorStateNotifyEvent{DeviceID: xiKeyboard, StateChanged: 1})
+
+	scroll := proto.XkbSetNamedIndicatorRequest{
+		DeviceSpec: xiKeyboard, LedClass: proto.XkbLedClassDfltXIClass, LedID: proto.XkbIDDfltXIId, Indicator: c.atom("Scroll Lock"), SetState: true, On: true,
+	}
+
+	c.ok(&scroll)
+	c.input(&proto.XkbIndicatorStateNotifyEvent{DeviceID: xiKeyboard, State: 4, StateChanged: 4})
+	c.ok(&scroll)
+
+	c.reply(&proto.XkbGetNamedIndicatorRequest{
+		DeviceSpec: xiKeyboard, LedClass: proto.XkbLedClassDfltXIClass, LedID: proto.XkbIDDfltXIId, Indicator: scroll.Indicator,
+	}, &named)
+	c.reply(&proto.GetKeyboardControlRequest{}, &core)
+
+	if !named.On || named.Ndx != 2 || core.LedMask != 4 {
+		t.Fatalf("Scroll Lock set by name: %+v, core leds %#x", named, core.LedMask)
+	}
+
+	c.ok(&proto.ChangeKeyboardControlRequest{ValueMask: proto.KBLed | proto.KBLedMode, Led: 3, LedMode: proto.LedModeOff})
+	c.input(&proto.XkbIndicatorStateNotifyEvent{DeviceID: xiKeyboard, StateChanged: 4})
+
+	scroll.Indicator = c.atom("No Such Indicator")
+	c.ok(&scroll)
+	scroll.CreateMap = true
+	c.fail(&scroll, proto.BadImplementation)
+	c.quiet()
+
+	var geometry proto.XkbGetGeometryReply
+
+	c.reply(&proto.XkbGetGeometryRequest{DeviceSpec: xiKeyboard}, &geometry)
+	if geometry != (proto.XkbGetGeometryReply{DeviceID: xiKeyboard}) {
+		t.Fatalf("GetGeometry %+v", geometry)
+	}
+
+	c.fail(&proto.XkbGetGeometryRequest{DeviceSpec: xiKeyboard, Name: 9999}, proto.BadAtom)
+
+	var rules proto.GetPropertyReply
+
+	c.reply(&proto.GetPropertyRequest{Window: c.setup.Roots[0].Root, Property: c.atom("_XKB_RULES_NAMES"), LongLength: 100}, &rules)
+	if rules.Type != proto.AtomSTRING || rules.Format != 8 || string(rules.Value) != "evdev\x00pc105\x00us\x00\x00\x00" {
+		t.Fatalf("_XKB_RULES_NAMES %+v", rules)
+	}
 
 	c.ok(&proto.XkbLatchLockStateRequest{DeviceSpec: xiKeyboard, LockGroup: true, GroupLock: 1})
 	c.fail(&proto.XkbLatchLockStateRequest{DeviceSpec: xiKeyboard, LockGroup: true, GroupLock: 4}, proto.BadValue)
@@ -4027,8 +4088,17 @@ func TestRandR(t *testing.T) {
 		t.Fatalf("GetScreenSizeRange %+v", size)
 	}
 
+	c.ok(&proto.RandRSelectInputRequest{Window: root, Enable: proto.RandRNotifyMaskScreenChange})
 	c.ok(&proto.RandRSetScreenSizeRequest{Window: root, Width: 200, Height: 100, MmWidth: 50, MmHeight: 25})
+	c.input(&proto.RandRScreenChangeNotifyEvent{Rotation: 1, Root: root, RequestWindow: root, Width: 200, Height: 100, Mwidth: 50, Mheight: 25})
+	c.ok(&proto.RandRSetScreenSizeRequest{Window: root, Width: 200, Height: 100, MmWidth: 50, MmHeight: 25})
+	c.ok(&proto.RandRSelectInputRequest{Window: root})
 	c.fail(&proto.RandRSetScreenSizeRequest{Window: root, Width: 300, Height: 100, MmWidth: 50, MmHeight: 25}, proto.BadValue)
+	c.fail(&proto.RandRSetScreenSizeRequest{Window: root, Width: 200, Height: 100, MmWidth: 1 << 16, MmHeight: 25}, proto.BadValue)
+
+	if late := dial(t, s, binary.LittleEndian, nil).setup.Roots[0]; late.WidthInMillimeters != 50 || late.HeightInMillimeters != 25 {
+		t.Fatalf("screen is %dx%d mm", late.WidthInMillimeters, late.HeightInMillimeters)
+	}
 
 	var set proto.RandRSetCrtcConfigReply
 

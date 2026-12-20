@@ -174,6 +174,7 @@ func New(cfg Config) *Server {
 	s.rr.primary = outputID
 	s.dirty = true
 	s.res[uint32(rootID)] = s.root
+	s.root.props = []*property{{name: s.intern("_XKB_RULES_NAMES"), typ: proto.AtomSTRING, format: 8, data: []byte("evdev\x00pc105\x00us\x00\x00\x00")}}
 	s.startSync()
 	s.res[uint32(colormapID)] = &colormap{id: colormapID, visual: visualID}
 	s.focus = focus{window: proto.Window(proto.InputFocusPointerRoot), revertTo: proto.InputFocusPointerRoot}
@@ -534,6 +535,8 @@ func (s *Server) mm(pixels int) uint16 {
 }
 
 func (s *Server) setup(c *client) *proto.Setup {
+	mmWidth, mmHeight := s.screenMM()
+
 	return &proto.Setup{
 		Status:                   1,
 		ProtocolMajorVersion:     11,
@@ -564,8 +567,8 @@ func (s *Server) setup(c *client) *proto.Setup {
 			CurrentInputMasks:   s.root.allMasks(),
 			WidthInPixels:       s.root.width,
 			HeightInPixels:      s.root.height,
-			WidthInMillimeters:  s.mm(int(s.root.width)),
-			HeightInMillimeters: s.mm(int(s.root.height)),
+			WidthInMillimeters:  mmWidth,
+			HeightInMillimeters: mmHeight,
 			MinInstalledMaps:    1,
 			MaxInstalledMaps:    1,
 			RootVisual:          visualID,
