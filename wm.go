@@ -9,7 +9,7 @@ import (
 
 const (
 	wmSlot        = maxClients - 1
-	wmBorder      = 4
+	wmBorder      = 2
 	wmTitle       = 22
 	wmButton      = 16
 	wmCorner      = 16
@@ -20,7 +20,7 @@ const (
 	wmText        = 0xffffff
 
 	wmFrameEvents = proto.EventMaskSubstructureRedirect | proto.EventMaskSubstructureNotify | proto.EventMaskButtonPress |
-		proto.EventMaskButtonRelease | proto.EventMaskButtonMotion | proto.EventMaskExposure
+		proto.EventMaskButtonRelease | proto.EventMaskPointerMotion | proto.EventMaskLeaveWindow | proto.EventMaskExposure
 	wmRootEvents = proto.EventMaskSubstructureRedirect | proto.EventMaskSubstructureNotify
 	wmDragEvents = proto.EventMaskButtonPress | proto.EventMaskButtonRelease | proto.EventMaskButtonMotion
 
@@ -78,6 +78,11 @@ type sizeHints struct {
 	hasMin, hasMax bool
 }
 
+var wmCursors = map[int]uint16{
+	edgeLeft | edgeTop: 134, edgeTop: 138, edgeRight | edgeTop: 136, edgeRight: 96,
+	edgeRight | edgeBottom: 14, edgeBottom: 16, edgeLeft | edgeBottom: 12, edgeLeft: 70,
+}
+
 type frame struct {
 	win        *window
 	client     *window
@@ -94,6 +99,7 @@ type frame struct {
 	input      bool
 	passive    bool
 	stale      bool
+	cursor     proto.Cursor
 }
 
 type drag struct {
@@ -116,6 +122,7 @@ type wm struct {
 	ids     uint32
 	placed  int
 	drag    drag
+	cursors map[int]proto.Cursor
 	click   struct {
 		f    *frame
 		time proto.Timestamp
@@ -184,6 +191,24 @@ func (m *wm) start() {
 		supported = append(supported, uint32(m.atom(name)))
 	}
 
+	font := proto.Font(m.id())
+	m.cursors = map[int]proto.Cursor{}
+
+	if m.c.OpenFont(&proto.OpenFontRequest{Fid: font, Name: "cursor"}) == nil {
+		for edges, glyph := range wmCursors {
+			id := proto.Cursor(m.id())
+
+			err := m.c.CreateGlyphCursor(&proto.CreateGlyphCursorRequest{
+				Cid: id, SourceFont: font, MaskFont: font, SourceChar: glyph, MaskChar: glyph + 1, BackRed: 0xffff, BackGreen: 0xffff, BackBlue: 0xffff,
+			})
+			if err == nil {
+				m.cursors[edges] = id
+			}
+		}
+
+		m.c.CloseFont(&proto.CloseFontRequest{Font: font})
+	}
+
 	m.set(rootID, "_NET_SUPPORTED", proto.AtomATOM, supported...)
 	m.set(rootID, "_NET_SUPPORTING_WM_CHECK", proto.AtomWINDOW, uint32(m.check))
 	m.set(m.check, "_NET_SUPPORTING_WM_CHECK", proto.AtomWINDOW, uint32(m.check))
@@ -215,6 +240,12 @@ func (m *wm) stop() {
 	for _, name := range append([]string{"_NET_ACTIVE_WINDOW"}, wmSupported...) {
 		s.deleteProperty(s.root, m.atom(name))
 	}
+
+	for _, id := range m.cursors {
+		m.c.FreeCursor(&proto.FreeCursorRequest{Cursor: id})
+	}
+
+	m.cursors = nil
 
 	m.c.DestroyWindow(&proto.DestroyWindowRequest{Window: m.check})
 	s.selectInput(m.c, s.root, 0)
@@ -814,6 +845,16 @@ func (m *wm) press(ev *proto.ButtonPressEvent) {
 	m.begin(f, part, edges, int(ev.RootX), int(ev.RootY), false)
 }
 
+func (m *wm) point(f *frame, edges int) {
+	id := m.cursors[edges]
+	if f == nil || f.cursor == id {
+		return
+	}
+
+	f.cursor = id
+	m.c.ChangeWindowAttributes(&proto.ChangeWindowAttributesRequest{Window: f.win.id, ValueMask: proto.CWCursor, Cursor: id})
+}
+
 func (m *wm) motion(x, y int) {
 	d := m.drag
 	if d.f == nil || d.edges == 0 {
@@ -1075,7 +1116,18 @@ func (m *wm) handle(ev proto.Event) {
 	case *proto.ButtonReleaseEvent:
 		m.release(ev)
 	case *proto.MotionNotifyEvent:
+		if m.drag.f == nil {
+			if f := m.frames[ev.Event]; f != nil {
+				_, edges := f.part(int(ev.EventX), int(ev.EventY))
+				m.point(f, edges)
+			}
+		}
+
 		m.motion(int(ev.RootX), int(ev.RootY))
+	case *proto.LeaveNotifyEvent:
+		if m.drag.f == nil {
+			m.point(m.frames[ev.Event], 0)
+		}
 	case *proto.ClientMessageEvent:
 		m.clientMessage(ev)
 	}

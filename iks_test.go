@@ -2775,13 +2775,29 @@ func TestWindowManager(t *testing.T) {
 		t.Fatalf("client at %d,%d after a move", x, y)
 	}
 
+	plain := s.Cursor()
+
 	s.Motion(wmCascade+100+2*wmBorder+100-1, wmCascade+100+wmTitle+wmBorder+50-1)
+	c.sync()
+
+	corner := s.Cursor()
+	if corner == plain {
+		t.Fatal("no resize cursor on the frame corner")
+	}
+
 	s.Button(1, true)
 	s.Motion(wmCascade+100+2*wmBorder+100-1+20, wmCascade+100+wmTitle+wmBorder+50-1+10)
 	s.Button(1, false)
 
 	if width, height := size(w); width != 120 || height != 60 {
 		t.Fatalf("client %dx%d after a resize by the corner", width, height)
+	}
+
+	s.Motion(wmCascade+100+wmBorder+60, wmCascade+100+wmTitle+30)
+	c.sync()
+
+	if s.Cursor() == corner {
+		t.Fatal("the resize cursor stays over the client")
 	}
 
 	c.ok(&proto.ConfigureWindowRequest{Window: w, ValueMask: proto.ConfigWindowWidth | proto.ConfigWindowHeight, Width: 140, Height: 70})
