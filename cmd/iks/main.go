@@ -117,6 +117,7 @@ func main() {
 	verbose := flag.Bool("v", false, "log connections")
 	trace := flag.Bool("trace", false, "log every request")
 	manage := flag.Bool("wm", false, "run the built-in window manager")
+	xi2 := flag.Bool("xi2", false, "offer XInput2")
 	flag.Parse()
 
 	if *display >= 0 {
@@ -135,6 +136,7 @@ func main() {
 	}
 
 	cfg.WindowManager = *manage
+	cfg.XInput2 = *xi2
 
 	if *trace {
 		cfg.Trace = func(client int, request string, err error) {

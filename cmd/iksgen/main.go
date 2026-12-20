@@ -8,6 +8,7 @@ import (
 	"go/format"
 	"log"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -55,8 +56,17 @@ type item struct {
 
 type bitcase struct {
 	bit   string
+	vals  []string
+	name  string
 	items []item
 }
+
+type scope struct {
+	items []item
+	pre   string
+}
+
+const computed = "\x00"
 
 type typ struct {
 	goName   string
@@ -68,6 +78,7 @@ type typ struct {
 	isUnion  bool
 	byteLike bool
 	char     bool
+	params   []string
 }
 
 type message struct {
@@ -77,6 +88,7 @@ type message struct {
 	reply  []item
 	hasRep bool
 	noSeq  bool
+	xge    bool
 }
 
 type gen struct {
@@ -84,6 +96,7 @@ type gen struct {
 	types    map[string]*typ
 	requests []message
 	events   []message
+	generics []message
 	header   string
 	prefix   string
 	xname    string
@@ -156,7 +169,7 @@ func main() {
 	}
 
 	g.out.Reset()
-	g.requests, g.events = nil, nil
+	g.requests, g.events, g.generics = nil, nil, nil
 	g.main = true
 
 	root := g.load(flag.Arg(0))
@@ -274,17 +287,31 @@ func (g *gen) top(n *node) {
 		g.structure(n)
 	case "union":
 		g.union(n)
+	case "eventstruct":
+		name := g.prefix + goType(n.attr("name"))
+		g.register(n.attr("name"), &typ{goName: name, size: 32, fixed: true, isUnion: true})
+		g.p("type %s [32]byte\n\n", name)
 	case "event":
-		if n.attr("xge") == "true" || n.attr("name") == "GeGeneric" {
+		if n.attr("name") == "GeGeneric" {
+			return
+		}
+
+		if n.attr("xge") == "true" {
+			g.generics = append(g.generics, message{name: g.prefix + n.attr("name"), number: n.attr("number"), items: g.items(n), xge: true})
 			return
 		}
 
 		g.events = append(g.events, message{name: g.prefix + n.attr("name"), number: n.attr("number"), items: g.items(n), noSeq: n.attr("no-sequence-number") == "true"})
 	case "eventcopy":
-		for _, e := range g.events {
+		for _, e := range slices.Concat(g.events, g.generics) {
 			if e.name == g.prefix+n.attr("ref") {
 				e.name, e.number = g.prefix+n.attr("name"), n.attr("number")
-				g.events = append(g.events, e)
+
+				if e.xge {
+					g.generics = append(g.generics, e)
+				} else {
+					g.events = append(g.events, e)
+				}
 
 				return
 			}
@@ -341,6 +368,19 @@ func (g *gen) expr(n *node) *expr {
 	switch n.tag() {
 	case "fieldref":
 		return &expr{op: "ref", ref: n.text()}
+	case "paramref":
+		return &expr{op: "param", ref: n.text()}
+	case "listelement-ref":
+		return &expr{op: "elem"}
+	case "popcount":
+		return &expr{op: "popcount", args: []*expr{g.expr(&n.Children[0])}}
+	case "sumof":
+		e := &expr{op: "sumof", ref: n.attr("ref")}
+		if len(n.Children) > 0 {
+			e.args = []*expr{g.expr(&n.Children[0])}
+		}
+
+		return e
 	case "value":
 		v, err := strconv.Atoi(n.text())
 		if err != nil {
@@ -397,6 +437,7 @@ func (g *gen) items(n *node) []item {
 				switch s.tag() {
 				case "fieldref":
 					it.maskRef = s.text()
+				case "required_start_align":
 				case "bitcase":
 					var bc bitcase
 
@@ -412,13 +453,24 @@ func (g *gen) items(n *node) []item {
 
 					bc.items = g.items(s)
 					it.cases = append(it.cases, bc)
+				case "case":
+					bc := bitcase{name: s.attr("name")}
+
+					for k := range s.Children {
+						if e := &s.Children[k]; e.tag() == "enumref" {
+							bc.vals = append(bc.vals, g.prefix+e.attr("ref")+camel(e.text()))
+						}
+					}
+
+					bc.items = g.items(s)
+					it.cases = append(it.cases, bc)
 				default:
 					log.Fatalf("unsupported element <%s> in a switch", s.tag())
 				}
 			}
 
 			items = append(items, it)
-		case "reply", "doc", "enumref":
+		case "reply", "doc", "enumref", "required_start_align", "length":
 		default:
 			log.Fatalf("unsupported element <%s>", c.tag())
 		}
@@ -518,7 +570,13 @@ func (g *gen) fields(items []item) {
 			g.p("%s %s\n", camel(it.name), g.fieldType(it))
 		case "switch":
 			for _, bc := range it.cases {
-				g.fields(bc.items)
+				if bc.name != "" {
+					g.p("%s struct {\n", camel(bc.name))
+					g.fields(bc.items)
+					g.p("}\n")
+				} else {
+					g.fields(bc.items)
+				}
 			}
 		}
 	}
@@ -526,9 +584,36 @@ func (g *gen) fields(items []item) {
 
 func (g *gen) structure(n *node) {
 	items := g.items(n)
+
+	var length *expr
+
+	for i := range n.Children {
+		if c := &n.Children[i]; c.tag() == "length" {
+			length = g.expr(&c.Children[0])
+
+			if length.op != "*" || length.args[0].op != "ref" || length.args[1].op != "val" {
+				log.Fatalf("unsupported length of %q", n.attr("name"))
+			}
+
+			for j := range items {
+				if items[j].kind == "field" && items[j].name == length.args[0].ref {
+					items[j].lenOf = computed
+				}
+			}
+		}
+	}
+
+	var params []string
+
+	for _, it := range items {
+		if it.length != nil && it.length.op == "param" {
+			params = append(params, it.length.ref)
+		}
+	}
+
 	size, fixed := g.size(items)
 	name := g.prefix + goType(n.attr("name"))
-	g.register(n.attr("name"), &typ{goName: name, size: size, fixed: fixed, isStruct: true})
+	g.register(n.attr("name"), &typ{goName: name, size: size, fixed: fixed && length == nil, isStruct: true, params: params})
 
 	g.p("type %s struct {\n", name)
 	g.fields(items)
@@ -536,12 +621,36 @@ func (g *gen) structure(n *node) {
 
 	c := &coder{g: g, items: items}
 
-	g.p("func (v *%s) Read(r *Reader) {\n", name)
+	g.p("func (v *%s) Read(r *Reader", name)
+	for _, p := range params {
+		g.p(", p%s int64", camel(p))
+	}
+	g.p(") {\n")
+
+	if length != nil {
+		g.p("start := r.Mark()\n")
+	}
+
 	c.read(items)
+
+	if length != nil {
+		g.p("r.Limit(start, %s)\n", c.expr(length))
+	}
+
 	g.p("}\n\n")
 
 	g.p("func (v *%s) Write(w *Writer) {\n", name)
+
+	if length != nil {
+		g.p("start := len(w.B)\n")
+	}
+
 	c.write(items)
+
+	if length != nil {
+		g.p("w.Align(%d)\nw.PutU16(at%s, uint16((len(w.B)-start)/%d))\n", length.args[1].val, camel(length.args[0].ref), length.args[1].val)
+	}
+
 	g.p("}\n\n")
 }
 
@@ -563,24 +672,77 @@ type coder struct {
 	items      []item
 	reply      bool
 	usedLength bool
+	scopes     []scope
+	elem       bool
 }
 
-func (c *coder) find(name string) *item {
-	for i := range c.items {
-		if c.items[i].name == name && c.items[i].kind == "field" {
-			return &c.items[i]
+func (c *coder) pre() string {
+	if len(c.scopes) == 0 {
+		return "v."
+	}
+
+	return c.scopes[len(c.scopes)-1].pre
+}
+
+func (c *coder) enter(bc bitcase) {
+	if len(c.scopes) == 0 {
+		c.scopes = append(c.scopes, scope{c.items, "v."})
+	}
+
+	pre := c.pre()
+	if bc.name != "" {
+		pre += camel(bc.name) + "."
+	}
+
+	c.scopes = append(c.scopes, scope{bc.items, pre})
+}
+
+func (c *coder) leave() {
+	c.scopes = c.scopes[:len(c.scopes)-1]
+}
+
+func (c *coder) find(name string) (*item, string) {
+	if len(c.scopes) == 0 {
+		c.scopes = append(c.scopes, scope{c.items, "v."})
+	}
+
+	for _, s := range slices.Backward(c.scopes) {
+		for i := range s.items {
+			if s.items[i].name == name && s.items[i].kind == "field" {
+				return &s.items[i], s.pre
+			}
 		}
 	}
 
-	return nil
+	return nil, ""
 }
 
 func (c *coder) expr(e *expr) string {
 	switch e.op {
 	case "val":
 		return strconv.Itoa(e.val)
+	case "elem":
+		return "int64(e)"
+	case "param":
+		return "p" + camel(e.ref)
+	case "popcount":
+		return "popcount(uint32(" + c.expr(e.args[0]) + "))"
+	case "sumof":
+		inner := "int64(e)"
+
+		if len(e.args) > 0 {
+			c.elem = true
+			inner = c.expr(e.args[0])
+			c.elem = false
+		}
+
+		return "func() (n int64) {\nfor _, e := range " + c.pre() + camel(e.ref) + " {\nn += " + inner + "\n}\n\nreturn n\n}()"
 	case "ref":
-		it := c.find(e.ref)
+		if c.elem {
+			return "int64(e." + camel(e.ref) + ")"
+		}
+
+		it, pre := c.find(e.ref)
 
 		switch {
 		case it == nil && c.reply && e.ref == "length":
@@ -592,7 +754,7 @@ func (c *coder) expr(e *expr) string {
 			return "n" + camel(it.name)
 		}
 
-		return "int64(v." + camel(it.name) + ")"
+		return "int64(" + pre + camel(it.name) + ")"
 	}
 
 	return "(" + c.expr(e.args[0]) + " " + e.op + " " + c.expr(e.args[1]) + ")"
@@ -621,7 +783,11 @@ func unconv(t *typ, src string) string {
 func (c *coder) readValue(t *typ, dst, src string) {
 	switch {
 	case t.isStruct:
-		c.g.p("%s.Read(r)\n", dst)
+		c.g.p("%s.Read(r", dst)
+		for _, p := range t.params {
+			c.g.p(", %s", c.expr(&expr{op: "ref", ref: p}))
+		}
+		c.g.p(")\n")
 	case t.isUnion:
 		c.g.p("copy(%s[:], r.Bytes(%d))\n", dst, t.size)
 	default:
@@ -669,10 +835,10 @@ func (c *coder) readItem(it item, src string) {
 			return
 		}
 
-		c.readValue(t, "v."+camel(it.name), src)
+		c.readValue(t, c.pre()+camel(it.name), src)
 	case "list":
 		t := g.lookup(it.typ)
-		dst := "v." + camel(it.name)
+		dst := c.pre() + camel(it.name)
 
 		switch {
 		case it.length != nil && it.length.op == "val" && t.byteLike:
@@ -708,11 +874,35 @@ func (c *coder) readItem(it item, src string) {
 			}
 		}
 	case "switch":
+		c.branch(it, c.read)
+	}
+}
+
+func (c *coder) branch(it item, each func([]item)) {
+	g := c.g
+	_, pre := c.find(it.maskRef)
+
+	if len(it.cases) > 0 && it.cases[0].bit == "" {
+		g.p("switch %s%s {\n", pre, camel(it.maskRef))
+
 		for _, bc := range it.cases {
-			g.p("if v.%s&%s != 0 {\n", camel(it.maskRef), bc.bit)
-			c.read(bc.items)
-			g.p("}\n")
+			g.p("case %s:\n", strings.Join(bc.vals, ", "))
+			c.enter(bc)
+			each(bc.items)
+			c.leave()
 		}
+
+		g.p("}\n")
+
+		return
+	}
+
+	for _, bc := range it.cases {
+		g.p("if %s%s&%s != 0 {\n", pre, camel(it.maskRef), bc.bit)
+		c.enter(bc)
+		each(bc.items)
+		c.leave()
+		g.p("}\n")
 	}
 }
 
@@ -723,7 +913,7 @@ func (c *coder) read(items []item) {
 }
 
 func (c *coder) lenExpr(it item) string {
-	return "len(v." + camel(it.lenOf) + ")"
+	return "len(" + c.pre() + camel(it.lenOf) + ")"
 }
 
 func (c *coder) writeItem(it item) {
@@ -739,15 +929,25 @@ func (c *coder) writeItem(it item) {
 	case "field":
 		t := g.lookup(it.typ)
 
+		if it.lenOf == computed {
+			if t.read != "U16" {
+				log.Fatalf("computed length %q is not 16 bits", it.name)
+			}
+
+			g.p("at%s := len(w.B)\nw.U16(0)\n", camel(it.name))
+
+			return
+		}
+
 		if it.lenOf != "" {
 			g.p("w.%s(%s(%s))\n", t.read, map[string]string{"U8": "uint8", "U16": "uint16", "U32": "uint32"}[t.read], c.lenExpr(it))
 			return
 		}
 
-		c.writeValue(t, "v."+camel(it.name))
+		c.writeValue(t, c.pre()+camel(it.name))
 	case "list":
 		t := g.lookup(it.typ)
-		src := "v." + camel(it.name)
+		src := c.pre() + camel(it.name)
 
 		switch {
 		case t.char && !(it.length != nil && it.length.op == "val"):
@@ -762,11 +962,7 @@ func (c *coder) writeItem(it item) {
 			g.p("}\n")
 		}
 	case "switch":
-		for _, bc := range it.cases {
-			g.p("if v.%s&%s != 0 {\n", camel(it.maskRef), bc.bit)
-			c.write(bc.items)
-			g.p("}\n")
-		}
+		c.branch(it, c.write)
 	}
 }
 
@@ -813,6 +1009,10 @@ func (g *gen) op(m message) string {
 }
 
 func (g *gen) ev(m message) string {
+	if m.xge {
+		return g.prefix + "Ge" + strings.TrimPrefix(m.name, g.prefix)
+	}
+
 	return g.prefix + "Ev" + strings.TrimPrefix(m.name, g.prefix)
 }
 
@@ -843,11 +1043,19 @@ func (g *gen) tables() {
 		g.p(")\n\n")
 	}
 
+	if len(g.generics) > 0 {
+		g.p("const (\n")
+		for _, m := range g.generics {
+			g.p("%s = %s\n", g.ev(m), m.number)
+		}
+		g.p(")\n\n")
+	}
+
 	for _, m := range g.requests {
 		g.request(m)
 	}
 
-	for _, m := range g.events {
+	for _, m := range slices.Concat(g.events, g.generics) {
 		g.event(m)
 	}
 
@@ -909,6 +1117,14 @@ func (g *gen) tables() {
 		g.p("case %s:\nreturn &%sEvent{}\n", g.ev(m), m.name)
 	}
 	g.p("}\n\nreturn nil\n}\n")
+
+	if len(g.generics) > 0 {
+		g.p("\nfunc New%sGenericEvent(kind uint16) Event {\nswitch kind {\n", g.prefix)
+		for _, m := range g.generics {
+			g.p("case %s:\nreturn &%sEvent{}\n", g.ev(m), m.name)
+		}
+		g.p("}\n\nreturn nil\n}\n")
+	}
 }
 
 func (g *gen) request(m message) {
@@ -997,9 +1213,24 @@ func (g *gen) event(m message) {
 	g.fields(m.items)
 	g.p("}\n\n")
 
-	g.p("func (v *%sEvent) Code() uint8 { return %s }\n\n", m.name, g.ev(m))
-
 	c := &coder{g: g, items: m.items}
+
+	if m.xge {
+		g.p("func (v *%sEvent) Code() uint8 { return EvGeneric }\n\n", m.name)
+		g.p("func (v *%sEvent) Kind() uint16 { return %s }\n\n", m.name, g.ev(m))
+
+		g.p("func (v *%sEvent) Encode(w *Writer, seq uint16) {\nstart := w.BeginGeneric(%sMajorOpcode, %s, seq)\n", m.name, g.prefix, g.ev(m))
+		c.write(m.items)
+		g.p("w.EndGeneric(start)\n}\n\n")
+
+		g.p("func (v *%sEvent) Decode(r *Reader) {\nr.Skip(10)\n", m.name)
+		c.read(m.items)
+		g.p("}\n\n")
+
+		return
+	}
+
+	g.p("func (v *%sEvent) Code() uint8 { return %s }\n\n", m.name, g.ev(m))
 
 	if m.noSeq {
 		g.p("func (v *%sEvent) Encode(w *Writer, seq uint16) {\nstart := w.BeginEventRaw(%s)\n", m.name, g.ev(m))

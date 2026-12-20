@@ -57,6 +57,8 @@ type window struct {
 	props        []*property
 	grabs        []*passiveGrab
 	shape        [3]*region
+	xi           []xiSelect
+	xiCursor     *cursor
 	shapeSelects []*client
 	pictures     []*picture
 
@@ -209,6 +211,7 @@ func overlaps(a, b *window) bool {
 func (s *Server) unselect(w *window, c *client) {
 	w.selects = slices.DeleteFunc(w.selects, func(sel selected) bool { return sel.c == c })
 	w.shapeSelects = slices.DeleteFunc(w.shapeSelects, func(o *client) bool { return o == c })
+	w.xi = slices.DeleteFunc(w.xi, func(sel xiSelect) bool { return sel.c == c })
 
 	for _, child := range w.children {
 		s.unselect(child, c)

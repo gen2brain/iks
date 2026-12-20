@@ -45,6 +45,7 @@ type Config struct {
 	Trace  func(client int, request string, err error)
 
 	WindowManager bool
+	XInput2       bool
 }
 
 type Server struct {
@@ -64,6 +65,7 @@ type Server struct {
 	hides       []*client
 	serials     uint32
 	wm          *wm
+	xiProps     [2][]*property
 	focus       focus
 	saver       proto.GetScreenSaverReply
 	pointer     struct{ x, y int16 }

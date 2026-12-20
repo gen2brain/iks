@@ -30,6 +30,7 @@ type input struct {
 	time   proto.Timestamp
 	state  uint16
 	held   int
+	dx, dy int
 }
 
 type grab struct {
@@ -47,6 +48,8 @@ type grab struct {
 	frozen       bool
 	next         uint8
 	trigger      *input
+	xi           bool
+	xiMask       uint32
 }
 
 const (
@@ -207,11 +210,29 @@ func (s *Server) report(c *client, mask uint32, in input, w *window) {
 	c.send(s.deviceEvent(in.kind, in, w))
 }
 
-func (s *Server) propagate(in input, from, stop *window, only *client) *window {
+func (s *Server) propagate(in input, from, stop *window, only *client) (*window, *client, bool) {
 	filter := in.filter()
+	device, kind := in.xi()
 
 	for w := from; w != nil; w = w.parent {
-		selected, sent := false, false
+		var to *client
+
+		if extended := w.xiClients(device, 1<<kind); len(extended) > 0 {
+			for _, c := range extended {
+				if only == nil || c == only {
+					c.send(s.xiEvent(in, w))
+					to = c
+				}
+			}
+
+			if to != nil {
+				return w, to, true
+			}
+
+			break
+		}
+
+		selected := false
 
 		for _, sel := range w.selects {
 			if sel.mask&filter == 0 {
@@ -222,12 +243,12 @@ func (s *Server) propagate(in input, from, stop *window, only *client) *window {
 
 			if only == nil || sel.c == only {
 				s.report(sel.c, sel.mask, in, w)
-				sent = true
+				to = sel.c
 			}
 		}
 
-		if sent {
-			return w
+		if to != nil {
+			return w, to, false
 		}
 
 		if selected || w == stop || w.attr.doNotPropagate&filter != 0 {
@@ -235,7 +256,7 @@ func (s *Server) propagate(in input, from, stop *window, only *client) *window {
 		}
 	}
 
-	return nil
+	return nil, nil, false
 }
 
 func (s *Server) focusWindow() *window {
@@ -255,15 +276,23 @@ func (s *Server) deliverKey(in input, only *client) bool {
 	}
 
 	if p := s.in.window; p == f || p.inferior(f) {
-		if s.propagate(in, p, f, only) != nil {
-			return true
-		}
-
-		return false
+		w, _, _ := s.propagate(in, p, f, only)
+		return w != nil
 	}
 
 	filter := in.filter()
 	sent := false
+
+	if extended := f.xiClients(xiKeyboard, 1<<kind(in)); len(extended) > 0 {
+		for _, c := range extended {
+			if only == nil || c == only {
+				c.send(s.xiEvent(in, f))
+				sent = true
+			}
+		}
+
+		return sent
+	}
 
 	for _, sel := range f.selects {
 		if sel.mask&filter != 0 && (only == nil || sel.c == only) {
@@ -275,7 +304,7 @@ func (s *Server) deliverKey(in input, only *client) bool {
 	return sent
 }
 
-func (s *Server) deliver(in input) *window {
+func (s *Server) deliver(in input) (*window, *client, bool) {
 	g := s.in.pointerGrab
 	if in.kind == inputKey {
 		g = s.in.keyGrab
@@ -284,7 +313,7 @@ func (s *Server) deliver(in input) *window {
 	if g == nil {
 		if in.kind == inputKey {
 			s.deliverKey(in, nil)
-			return nil
+			return nil, nil, false
 		}
 
 		return s.propagate(in, s.in.window, nil, nil)
@@ -293,18 +322,23 @@ func (s *Server) deliver(in input) *window {
 	if g.ownerEvents {
 		if in.kind == inputKey {
 			if s.deliverKey(in, g.c) {
-				return nil
+				return nil, nil, false
 			}
-		} else if w := s.propagate(in, s.in.window, nil, g.c); w != nil {
-			return w
+		} else if w, to, extended := s.propagate(in, s.in.window, nil, g.c); w != nil {
+			return w, to, extended
 		}
 	}
 
-	if in.kind == inputKey || g.mask&in.filter() != 0 {
+	switch {
+	case g.xi:
+		if g.xiMask&(1<<kind(in)) != 0 {
+			g.c.send(s.xiEvent(in, g.window))
+		}
+	case in.kind == inputKey || g.mask&in.filter() != 0:
 		s.report(g.c, g.mask, in, g.window)
 	}
 
-	return nil
+	return nil, nil, false
 }
 
 func (s *Server) crossingEvent(enter bool, w *window, detail, mode uint8, child proto.Window) {
@@ -320,6 +354,8 @@ func (s *Server) crossingEvent(enter bool, w *window, detail, mode uint8, child 
 	if w.dead {
 		return
 	}
+
+	s.xiCrossing(enter, w, detail, mode, child)
 
 	ox, oy := w.origin()
 	x, y := int(s.pointer.x), int(s.pointer.y)
@@ -427,6 +463,8 @@ func (s *Server) focusEvent(in bool, w *window, detail, mode uint8) {
 	if w.dead {
 		return
 	}
+
+	s.xiFocus(in, w, detail, mode)
 
 	for _, sel := range w.selects {
 		if sel.mask&proto.EventMaskFocusChange == 0 {
@@ -758,6 +796,10 @@ func (s *Server) refreeze(g *grab, in input) {
 }
 
 func (s *Server) dispatch(in input, below *window) {
+	if below == nil {
+		s.xiRaw(in)
+	}
+
 	switch in.kind {
 	case inputMotion:
 		s.track()
@@ -770,7 +812,7 @@ func (s *Server) dispatch(in input, below *window) {
 		if in.down && s.in.pointerGrab == nil && in.held == 1 {
 			if g := s.passive(in, below); g != nil {
 				s.grabPointer(g)
-				g.c.send(s.deviceEvent(in.kind, in, g.window))
+				s.grabEvent(g, in)
 
 				activated = true
 			}
@@ -778,10 +820,13 @@ func (s *Server) dispatch(in input, below *window) {
 
 		if !activated {
 			held := s.in.pointerGrab
-			w := s.deliver(in)
+			w, to, extended := s.deliver(in)
 
 			if in.down && held == nil && w != nil {
-				if c := w.selector(proto.EventMaskButtonPress); c != nil {
+				if extended {
+					s.grabPointer(&grab{c: to, window: w, xi: true, xiMask: w.xiMask(to, xiPointer), pointerMode: proto.GrabModeAsync,
+						keyboardMode: proto.GrabModeAsync, time: s.stamp(in.time), passive: true})
+				} else if c := w.selector(proto.EventMaskButtonPress); c != nil {
 					mask := w.mask(c)
 					s.grabPointer(&grab{c: c, window: w, ownerEvents: mask&proto.EventMaskOwnerGrabButton != 0, mask: mask & pointerMasks,
 						pointerMode: proto.GrabModeAsync, keyboardMode: proto.GrabModeAsync, time: s.stamp(in.time), passive: true})
@@ -806,7 +851,7 @@ func (s *Server) dispatch(in input, below *window) {
 		if in.down && s.in.keyGrab == nil {
 			if g := s.passive(in, below); g != nil {
 				s.grabKeyboard(g)
-				g.c.send(s.deviceEvent(in.kind, in, g.window))
+				s.grabEvent(g, in)
 
 				activated = true
 			}
@@ -837,6 +882,8 @@ func (s *Server) advance(in *input) bool {
 		if in.x == int(s.pointer.x) && in.y == int(s.pointer.y) {
 			return false
 		}
+
+		in.dx, in.dy = in.x-int(s.pointer.x), in.y-int(s.pointer.y)
 
 		s.pointer.x, s.pointer.y = int16(in.x), int16(in.y)
 	case inputButton:
@@ -909,6 +956,7 @@ func (s *Server) enqueue(in input) {
 	}
 
 	if n := len(s.in.queue); in.kind == inputMotion && n > 0 && s.in.queue[n-1].kind == inputMotion {
+		in.dx, in.dy = in.dx+s.in.queue[n-1].dx, in.dy+s.in.queue[n-1].dy
 		s.in.queue[n-1] = in
 	} else {
 		s.in.queue = append(s.in.queue, in)
@@ -1048,26 +1096,49 @@ func (c *client) GrabPointer(q *proto.GrabPointerRequest) (*proto.GrabPointerRep
 
 	g.c, g.ownerEvents = c, q.OwnerEvents
 
-	when, ok := s.grabTime(q.Time, s.in.pointerTime)
+	return &proto.GrabPointerReply{Status: s.tryGrabPointer(g, q.Time)}, nil
+}
+
+func (s *Server) tryGrabPointer(g *grab, t proto.Timestamp) uint8 {
+	when, ok := s.grabTime(t, s.in.pointerTime)
 	g.time = when
 
-	status := uint8(proto.GrabStatusSuccess)
-
 	switch old := s.in.pointerGrab; {
-	case old != nil && old.c != c:
-		status = proto.GrabStatusAlreadyGrabbed
+	case old != nil && old.c != g.c:
+		return proto.GrabStatusAlreadyGrabbed
 	case !g.window.viewable() || g.confine != nil && !g.confine.viewable():
-		status = proto.GrabStatusNotViewable
+		return proto.GrabStatusNotViewable
 	case !ok:
-		status = proto.GrabStatusInvalidTime
-	case s.in.pointerOther != nil && s.in.pointerOther.c != c:
-		status = proto.GrabStatusFrozen
-	default:
-		s.grabPointer(g)
-		s.pump()
+		return proto.GrabStatusInvalidTime
+	case s.in.pointerOther != nil && s.in.pointerOther.c != g.c:
+		return proto.GrabStatusFrozen
 	}
 
-	return &proto.GrabPointerReply{Status: status}, nil
+	s.grabPointer(g)
+	s.pump()
+
+	return proto.GrabStatusSuccess
+}
+
+func (s *Server) tryGrabKeyboard(g *grab, t proto.Timestamp) uint8 {
+	when, ok := s.grabTime(t, s.in.keyTime)
+	g.time = when
+
+	switch old := s.in.keyGrab; {
+	case old != nil && old.c != g.c:
+		return proto.GrabStatusAlreadyGrabbed
+	case !g.window.viewable():
+		return proto.GrabStatusNotViewable
+	case !ok:
+		return proto.GrabStatusInvalidTime
+	case s.in.keyOther != nil && s.in.keyOther.c != g.c:
+		return proto.GrabStatusFrozen
+	}
+
+	s.grabKeyboard(g)
+	s.pump()
+
+	return proto.GrabStatusSuccess
 }
 
 func (c *client) UngrabPointer(q *proto.UngrabPointerRequest) error {
@@ -1113,7 +1184,7 @@ func (s *Server) addPassive(c *client, pg *passiveGrab) error {
 	w := pg.window
 
 	overlap := func(o *passiveGrab) bool {
-		if o.isKey != pg.isKey {
+		if o.isKey != pg.isKey || o.xi != pg.xi {
 			return false
 		}
 
@@ -1131,16 +1202,16 @@ func (s *Server) addPassive(c *client, pg *passiveGrab) error {
 	}
 
 	w.grabs = slices.DeleteFunc(w.grabs, func(o *passiveGrab) bool {
-		return o.c == c && o.isKey == pg.isKey && o.detail == pg.detail && o.modifiers == pg.modifiers
+		return o.c == c && o.isKey == pg.isKey && o.xi == pg.xi && o.detail == pg.detail && o.modifiers == pg.modifiers
 	})
 	w.grabs = append(w.grabs, pg)
 
 	return nil
 }
 
-func (s *Server) removePassive(c *client, w *window, isKey bool, detail uint8, modifiers uint16) {
+func (s *Server) removePassive(c *client, w *window, isKey bool, detail uint8, modifiers uint16, extended bool) {
 	w.grabs = slices.DeleteFunc(w.grabs, func(o *passiveGrab) bool {
-		if o.c != c || o.isKey != isKey {
+		if o.c != c || o.isKey != isKey || o.xi != extended {
 			return false
 		}
 
@@ -1194,7 +1265,7 @@ func (c *client) UngrabButton(q *proto.UngrabButtonRequest) error {
 		return err
 	}
 
-	c.s.removePassive(c, w, false, q.Button, q.Modifiers)
+	c.s.removePassive(c, w, false, q.Button, q.Modifiers, false)
 
 	return nil
 }
@@ -1211,24 +1282,9 @@ func (c *client) GrabKeyboard(q *proto.GrabKeyboardRequest) (*proto.GrabKeyboard
 		return nil, err
 	}
 
-	when, ok := s.grabTime(q.Time, s.in.keyTime)
-	status := uint8(proto.GrabStatusSuccess)
+	g := &grab{c: c, window: w, ownerEvents: q.OwnerEvents, pointerMode: q.PointerMode, keyboardMode: q.KeyboardMode}
 
-	switch old := s.in.keyGrab; {
-	case old != nil && old.c != c:
-		status = proto.GrabStatusAlreadyGrabbed
-	case !w.viewable():
-		status = proto.GrabStatusNotViewable
-	case !ok:
-		status = proto.GrabStatusInvalidTime
-	case s.in.keyOther != nil && s.in.keyOther.c != c:
-		status = proto.GrabStatusFrozen
-	default:
-		s.grabKeyboard(&grab{c: c, window: w, ownerEvents: q.OwnerEvents, pointerMode: q.PointerMode, keyboardMode: q.KeyboardMode, time: when})
-		s.pump()
-	}
-
-	return &proto.GrabKeyboardReply{Status: status}, nil
+	return &proto.GrabKeyboardReply{Status: s.tryGrabKeyboard(g, q.Time)}, nil
 }
 
 func (c *client) UngrabKeyboard(q *proto.UngrabKeyboardRequest) error {
@@ -1280,7 +1336,7 @@ func (c *client) UngrabKey(q *proto.UngrabKeyRequest) error {
 		return err
 	}
 
-	c.s.removePassive(c, w, true, uint8(q.Key), q.Modifiers)
+	c.s.removePassive(c, w, true, uint8(q.Key), q.Modifiers, false)
 
 	return nil
 }

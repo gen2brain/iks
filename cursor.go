@@ -228,6 +228,10 @@ func (s *Server) currentCursor() *cursor {
 	}
 
 	for ; w != nil; w = w.parent {
+		if w.xiCursor != nil {
+			return w.xiCursor
+		}
+
 		if w.attr.cursor != nil {
 			return w.attr.cursor
 		}

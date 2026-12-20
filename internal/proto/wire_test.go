@@ -3,8 +3,10 @@ package proto
 import (
 	"bytes"
 	"encoding/binary"
+	"math/bits"
 	"math/rand/v2"
 	"reflect"
+	"strconv"
 	"testing"
 )
 
@@ -41,7 +43,48 @@ func fill(rng *rand.Rand, v reflect.Value) {
 	}
 }
 
+func mend(v reflect.Value) {
+	switch v.Kind() {
+	case reflect.Pointer:
+		mend(v.Elem())
+	case reflect.Slice, reflect.Array:
+		for i := range v.Len() {
+			mend(v.Index(i))
+		}
+	case reflect.Struct:
+		for i := range v.NumField() {
+			mend(v.Field(i))
+		}
+
+		if mask, axes := v.FieldByName("ValuatorMask"), v.FieldByName("Axisvalues"); mask.IsValid() && axes.IsValid() {
+			n := 0
+			for _, m := range mask.Interface().([]uint32) {
+				n += bits.OnesCount32(m)
+			}
+
+			axes.Set(reflect.MakeSlice(axes.Type(), n, n))
+
+			if raw := v.FieldByName("AxisvaluesRaw"); raw.IsValid() {
+				raw.Set(reflect.MakeSlice(raw.Type(), n, n))
+			}
+		}
+
+		if count, labels, state := v.FieldByName("NumButtons"), v.FieldByName("Labels"), v.FieldByName("State"); count.IsValid() && labels.IsValid() && state.IsValid() {
+			count.SetUint(uint64(labels.Len()))
+			state.Set(reflect.MakeSlice(state.Type(), (labels.Len()+31)/32, (labels.Len()+31)/32))
+		}
+
+		if items, format := v.FieldByName("NumItems"), v.FieldByName("Format"); items.IsValid() && format.IsValid() && v.FieldByName("Data8").IsValid() {
+			bits := 8 << (format.Uint() % 3)
+			format.SetUint(uint64(bits))
+			items.SetUint(uint64(v.FieldByName("Data" + strconv.Itoa(bits)).Len()))
+		}
+	}
+}
+
 func fix(rng *rand.Rand, v any) {
+	mend(reflect.ValueOf(v))
+
 	format := []uint8{8, 16, 32}[rng.IntN(3)]
 	units := rng.IntN(4)
 	data := make([]byte, units*4)
@@ -69,6 +112,28 @@ func fix(rng *rand.Rand, v any) {
 		m.Colors = make([]RenderColor, len(m.Stops))
 	case *RenderCreateConicalGradientRequest:
 		m.Colors = make([]RenderColor, len(m.Stops))
+	case *InputListInputDevicesReply:
+		for i := range m.Devices {
+			m.Devices[i].NumClassInfo = 2
+		}
+
+		m.Infos, m.Names = make([]InputInputInfo, 2*len(m.Devices)), make([]Str, len(m.Devices))
+
+		for i := range m.Infos {
+			m.Infos[i].ClassId = uint8(i % 3)
+			m.Infos[i].Valuator.Axes = make([]InputAxisInfo, i)
+		}
+	case *InputGetDeviceMotionEventsReply:
+		m.NumAxes = 2
+		for i := range m.Events {
+			m.Events[i].Axisvalues = make([]int32, 2)
+		}
+	case *InputChangeDeviceKeyMappingRequest:
+		m.KeycodeCount, m.KeysymsPerKeycode, m.Keysyms = 3, 2, make([]Keysym, 6)
+	case *InputSetDeviceModifierMappingRequest:
+		m.KeycodesPerModifier, m.Keymaps = 2, make([]uint8, 16)
+	case *InputGetDeviceModifierMappingReply:
+		m.KeycodesPerModifier, m.Keymaps = 2, make([]uint8, 16)
 	}
 }
 
@@ -82,14 +147,18 @@ type protocol struct {
 	requests    int
 	replies     int
 	events      int
+	NewGeneric  func(uint16) Event
+	generics    int
 }
 
 var protocols = []protocol{
-	{"core", false, NewRequest, NewReply, NewEvent, RequestName, 120, 40, 33},
-	{"XC-MISC", true, NewXCMiscRequest, NewXCMiscReply, NewXCMiscEvent, XCMiscRequestName, 3, 3, 0},
-	{"SHAPE", true, NewShapeRequest, NewShapeReply, NewShapeEvent, ShapeRequestName, 9, 4, 1},
-	{"RENDER", true, NewRenderRequest, NewRenderReply, NewRenderEvent, RenderRequestName, 31, 4, 0},
-	{"XFIXES", true, NewXFixesRequest, NewXFixesReply, NewXFixesEvent, XFixesRequestName, 35, 6, 2},
+	{"core", false, NewRequest, NewReply, NewEvent, RequestName, 120, 40, 33, nil, 0},
+	{"XC-MISC", true, NewXCMiscRequest, NewXCMiscReply, NewXCMiscEvent, XCMiscRequestName, 3, 3, 0, nil, 0},
+	{"SHAPE", true, NewShapeRequest, NewShapeReply, NewShapeEvent, ShapeRequestName, 9, 4, 1, nil, 0},
+	{"RENDER", true, NewRenderRequest, NewRenderReply, NewRenderEvent, RenderRequestName, 31, 4, 0, nil, 0},
+	{"XFIXES", true, NewXFixesRequest, NewXFixesReply, NewXFixesEvent, XFixesRequestName, 35, 6, 2, nil, 0},
+	{"Generic Event Extension", true, NewGenericEventRequest, NewGenericEventReply, NewGenericEventEvent, GenericEventRequestName, 1, 1, 0, nil, 0},
+	{"XInputExtension", true, NewInputRequest, NewInputReply, NewInputEvent, InputRequestName, 61, 33, 17, NewInputGenericEvent, 32},
 }
 
 func TestRequests(t *testing.T) {
@@ -97,6 +166,55 @@ func TestRequests(t *testing.T) {
 		p.testRequests(t)
 		p.testReplies(t)
 		p.testEvents(t)
+		p.testGenerics(t)
+	}
+}
+
+func (p protocol) testGenerics(t *testing.T) {
+	rng := rand.New(rand.NewPCG(9, 10))
+	count := 0
+
+	for kind := range 256 {
+		if p.NewGeneric == nil || p.NewGeneric(uint16(kind)) == nil {
+			continue
+		}
+
+		count++
+
+		for _, order := range orders {
+			for range 50 {
+				e0 := p.NewGeneric(uint16(kind))
+				fill(rng, reflect.ValueOf(e0).Elem())
+				fix(rng, e0)
+
+				w := NewWriter(order)
+				e0.Encode(w, 0x4321)
+
+				if len(w.B) < 32 || len(w.B)%4 != 0 || w.B[0] != EvGeneric || order.Uint16(w.B[2:]) != 0x4321 ||
+					int(order.Uint32(w.B[4:]))*4 != len(w.B)-32 || order.Uint16(w.B[8:]) != uint16(kind) {
+					t.Fatalf("%s generic event %d: bad header % x, %d bytes", p.name, kind, w.B[:10], len(w.B))
+				}
+
+				e1 := p.NewGeneric(uint16(kind))
+				r := NewReader(order, w.B)
+				e1.Decode(r)
+
+				if r.Bad() || !r.Done() {
+					t.Fatalf("%s generic event %d: the decoder did not consume the event: %+v", p.name, kind, e0)
+				}
+
+				w1 := NewWriter(order)
+				e1.Encode(w1, 0x4321)
+
+				if !bytes.Equal(w.B, w1.B) {
+					t.Fatalf("%s generic event %d: encoding differs after a round trip\n% x\n% x", p.name, kind, w.B, w1.B)
+				}
+			}
+		}
+	}
+
+	if count != p.generics {
+		t.Fatalf("%s: %d generic events, want %d", p.name, count, p.generics)
 	}
 }
 
@@ -230,6 +348,7 @@ func (p protocol) testEvents(t *testing.T) {
 			for range 50 {
 				e0 := NewEvent(uint8(code))
 				fill(rng, reflect.ValueOf(e0).Elem())
+				fix(rng, e0)
 
 				w := NewWriter(order)
 				e0.Encode(w, 0x4321)
@@ -319,18 +438,20 @@ func TestBigRequest(t *testing.T) {
 func TestTruncated(t *testing.T) {
 	rng := rand.New(rand.NewPCG(7, 8))
 
-	for opcode := range 256 {
-		if NewRequest(uint8(opcode)) == nil {
-			continue
-		}
-
-		for range 200 {
-			body := make([]byte, rng.IntN(16)*4)
-			for i := range body {
-				body[i] = byte(rng.Uint32())
+	for _, p := range protocols {
+		for opcode := range 256 {
+			if p.NewRequest(uint8(opcode)) == nil {
+				continue
 			}
 
-			NewRequest(uint8(opcode)).Decode(NewReader(binary.LittleEndian, body), byte(rng.Uint32()))
+			for range 200 {
+				body := make([]byte, rng.IntN(16)*4)
+				for i := range body {
+					body[i] = byte(rng.Uint32())
+				}
+
+				p.NewRequest(uint8(opcode)).Decode(NewReader(binary.LittleEndian, body), byte(rng.Uint32()))
+			}
 		}
 	}
 }

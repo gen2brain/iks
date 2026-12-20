@@ -115,7 +115,7 @@ func (c *testClient) read() []byte {
 		c.t.Fatal(err)
 	}
 
-	if p[0] == 1 {
+	if p[0] == 1 || p[0]&0x7f == proto.EvGeneric {
 		more := make([]byte, int(c.order.Uint32(p[4:]))*4)
 		if _, err := io.ReadFull(c.conn, more); err != nil {
 			c.t.Fatal(err)
@@ -1440,6 +1440,33 @@ func (c *testClient) input(want proto.Event) {
 
 	if !reflect.DeepEqual(got, want) {
 		c.t.Fatalf("event\n got %T %+v\nwant %T %+v", got, got, want, want)
+	}
+}
+
+func (c *testClient) extended(want proto.Event) {
+	c.t.Helper()
+
+	if len(c.events) == 0 {
+		c.sync()
+	}
+
+	if len(c.events) == 0 {
+		c.t.Fatalf("no event, want %T %+v", want, want)
+	}
+
+	got := slices.Clone(c.events[0])
+	c.events = c.events[1:]
+
+	w := proto.NewWriter(c.order)
+	want.Encode(w, 0)
+
+	if len(got) >= 16 {
+		clear(got[2:4])
+		clear(got[12:16])
+	}
+
+	if !bytes.Equal(got, w.B) {
+		c.t.Fatalf("event, want %T\n got % x\nwant % x", want, got, w.B)
 	}
 }
 
@@ -2802,4 +2829,238 @@ func TestWindowManager(t *testing.T) {
 	if len(tree.Children) != 1 {
 		t.Fatalf("%d windows left on the root, want only the window manager's", len(tree.Children))
 	}
+}
+
+func TestInput2(t *testing.T) {
+	plain := dial(t, New(Config{}), binary.LittleEndian, nil)
+
+	var ext proto.QueryExtensionReply
+
+	plain.reply(&proto.QueryExtensionRequest{Name: proto.InputName}, &ext)
+	if ext.Present {
+		t.Fatal("XInputExtension is offered without Config.XInput2")
+	}
+
+	plain.fail(&proto.InputXIQueryVersionRequest{MajorVersion: 2}, proto.BadRequest)
+
+	s := New(Config{Width: 200, Height: 100, XInput2: true})
+	c := dial(t, s, binary.BigEndian, nil)
+	root := c.setup.Roots[0].Root
+
+	c.reply(&proto.QueryExtensionRequest{Name: proto.InputName}, &ext)
+	if !ext.Present || ext.MajorOpcode != proto.InputMajorOpcode || ext.FirstEvent != proto.InputFirstEvent || ext.FirstError != proto.InputFirstError {
+		t.Fatalf("QueryExtension %+v", ext)
+	}
+
+	var version proto.InputXIQueryVersionReply
+
+	c.reply(&proto.InputXIQueryVersionRequest{MajorVersion: 2, MinorVersion: 4}, &version)
+	if version.MajorVersion != 2 || version.MinorVersion != 2 {
+		t.Fatalf("XIQueryVersion %+v", version)
+	}
+
+	c.fail(&proto.InputXIQueryVersionRequest{MajorVersion: 1}, proto.BadValue)
+
+	var devices proto.InputXIQueryDeviceReply
+
+	c.reply(&proto.InputXIQueryDeviceRequest{Deviceid: proto.InputDeviceAllMaster}, &devices)
+	if len(devices.Infos) != 2 || devices.Infos[0].Name != "Virtual core pointer" || devices.Infos[1].Name != "Virtual core keyboard" ||
+		len(devices.Infos[0].Classes) != 3 || len(devices.Infos[1].Classes) != 1 || len(devices.Infos[1].Classes[0].Key.Keys) != maxKeycode-minKeycode+1 ||
+		devices.Infos[0].Classes[0].Button.NumButtons == 0 || devices.Infos[0].Classes[2].Valuator.Number != 1 {
+		t.Fatalf("XIQueryDevice %+v", devices)
+	}
+
+	c.fail(&proto.InputXIQueryDeviceRequest{Deviceid: 9}, proto.InputBadDevice)
+	c.fail(&proto.InputOpenDeviceRequest{DeviceId: xiPointer}, proto.InputBadDevice)
+
+	var listed proto.InputListInputDevicesReply
+
+	c.reply(&proto.InputListInputDevicesRequest{}, &listed)
+	if len(listed.Devices) != 2 || len(listed.Infos) != 3 || listed.Names[1].Name != "Virtual core keyboard" || len(listed.Infos[1].Valuator.Axes) != 2 {
+		t.Fatalf("ListInputDevices %+v", listed)
+	}
+
+	w := c.window(root, 10, 10, 50, 50, 0)
+	c.ok(&proto.MapWindowRequest{Window: w})
+
+	const mask = proto.InputXIEventMaskMotion | proto.InputXIEventMaskButtonPress | proto.InputXIEventMaskButtonRelease | proto.InputXIEventMaskKeyPress |
+		proto.InputXIEventMaskEnter | proto.InputXIEventMaskLeave
+
+	c.ok(&proto.InputXISelectEventsRequest{Window: w, Masks: []proto.InputEventMask{{Deviceid: proto.InputDeviceAllMaster, Mask: []uint32{mask}}}})
+	c.ok(&proto.InputXISelectEventsRequest{Window: root, Masks: []proto.InputEventMask{{Deviceid: xiPointer, Mask: []uint32{proto.InputXIEventMaskRawMotion}}}})
+	c.fail(&proto.InputXISelectEventsRequest{Window: w, Masks: []proto.InputEventMask{{Deviceid: xiPointer, Mask: []uint32{proto.InputXIEventMaskRawMotion}}}}, proto.BadValue)
+	c.fail(&proto.InputXISelectEventsRequest{Window: w, Masks: []proto.InputEventMask{{Deviceid: 7, Mask: []uint32{mask}}}}, proto.InputBadDevice)
+	c.fail(&proto.InputXISelectEventsRequest{Window: w, Masks: []proto.InputEventMask{{Deviceid: xiPointer, Mask: []uint32{1 << 27}}}}, proto.BadValue)
+
+	var selected proto.InputXIGetSelectedEventsReply
+
+	c.reply(&proto.InputXIGetSelectedEventsRequest{Window: w}, &selected)
+	if len(selected.Masks) != 1 || selected.Masks[0].Deviceid != proto.InputDeviceAllMaster || selected.Masks[0].Mask[0] != mask {
+		t.Fatalf("XIGetSelectedEvents %+v", selected)
+	}
+
+	other := dial(t, s, binary.LittleEndian, nil)
+	other.selectInput(w, proto.EventMaskPointerMotion|proto.EventMaskKeyPress)
+	other.fail(&proto.InputXISelectEventsRequest{Window: w, Masks: []proto.InputEventMask{{Deviceid: xiPointer, Mask: []uint32{proto.InputXIEventMaskButtonPress}}}}, proto.BadAccess)
+
+	plainWindow := other.window(root, 100, 10, 50, 50, proto.EventMaskButtonPress)
+	other.ok(&proto.MapWindowRequest{Window: plainWindow})
+
+	raw := func(dx, dy int32) *proto.InputRawMotionEvent {
+		axes := []proto.InputFp3232{{Integral: dx}, {Integral: dy}}
+		return &proto.InputRawMotionEvent{Deviceid: xiPointer, Sourceid: xiPointer, ValuatorMask: []uint32{3}, Axisvalues: axes, AxisvaluesRaw: axes}
+	}
+
+	pointer := func(x, y int, buttons uint32) proto.InputButtonPressEvent {
+		return proto.InputButtonPressEvent{
+			Deviceid: xiPointer, Sourceid: xiPointer, Root: root, Event: w, RootX: fp(x), RootY: fp(y), EventX: fp(x - 10), EventY: fp(y - 10),
+			ButtonMask: []uint32{buttons}, ValuatorMask: []uint32{3}, Axisvalues: []proto.InputFp3232{{Integral: int32(x)}, {Integral: int32(y)}},
+		}
+	}
+
+	motion := func(x, y int, buttons uint32) *proto.InputMotionEvent {
+		ev := proto.InputMotionEvent(pointer(x, y, buttons))
+		return &ev
+	}
+
+	s.Motion(20, 30)
+	c.extended(raw(20, 30))
+	c.extended(&proto.InputEnterEvent{
+		Deviceid: xiPointer, Sourceid: xiPointer, Root: root, Event: w, RootX: fp(20), RootY: fp(30), EventX: fp(10), EventY: fp(20),
+		SameScreen: true, Focus: true, Buttons: []uint32{0},
+	})
+	c.extended(motion(20, 30, 0))
+	other.quiet()
+
+	press := pointer(20, 30, 0)
+	press.Detail = 1
+	s.Button(1, true)
+	c.extended(&press)
+
+	s.Motion(150, 80)
+	c.extended(raw(130, 50))
+
+	leave := proto.InputLeaveEvent{
+		Deviceid: xiPointer, Sourceid: xiPointer, Root: root, Event: w, RootX: fp(150), RootY: fp(80), EventX: fp(140), EventY: fp(70),
+		SameScreen: true, Focus: true, Mods: proto.InputModifierInfo{}, Buttons: []uint32{2},
+	}
+	c.extended(&leave)
+	c.extended(motion(150, 80, 2))
+
+	release := proto.InputButtonReleaseEvent(pointer(150, 80, 2))
+	release.Detail = 1
+	s.Button(1, false)
+	c.extended(&release)
+	c.sync()
+	c.events = nil
+
+	s.Motion(20, 30)
+	c.sync()
+	c.events = nil
+
+	s.Key(38, true)
+	c.extended(&proto.InputKeyPressEvent{
+		Deviceid: xiKeyboard, Sourceid: xiKeyboard, Detail: 38, Root: root, Event: w, RootX: fp(20), RootY: fp(30), EventX: fp(10), EventY: fp(20),
+		ButtonMask: []uint32{0}, ValuatorMask: []uint32{0},
+	})
+	s.Key(38, false)
+	c.quiet()
+	other.quiet()
+
+	var grabbed proto.InputXIGrabDeviceReply
+
+	c.reply(&proto.InputXIGrabDeviceRequest{
+		Window: w, Deviceid: xiPointer, Mode: proto.InputGrabMode22Async, PairedDeviceMode: proto.InputGrabMode22Async, Mask: []uint32{proto.InputXIEventMaskMotion},
+	}, &grabbed)
+	if grabbed.Status != proto.GrabStatusSuccess {
+		t.Fatalf("XIGrabDevice status %d", grabbed.Status)
+	}
+
+	other.reply(&proto.InputXIGrabDeviceRequest{Window: plainWindow, Deviceid: xiPointer, Mode: proto.InputGrabMode22Async, PairedDeviceMode: proto.InputGrabMode22Async}, &grabbed)
+	if grabbed.Status != proto.GrabStatusAlreadyGrabbed {
+		t.Fatalf("XIGrabDevice by another client: status %d", grabbed.Status)
+	}
+
+	c.sync()
+	c.events = nil
+
+	s.Motion(120, 20)
+	c.extended(raw(100, -10))
+	c.extended(motion(120, 20, 0))
+	s.Button(1, true)
+	s.Button(1, false)
+	c.quiet()
+	other.quiet()
+
+	c.ok(&proto.InputXIUngrabDeviceRequest{Deviceid: xiPointer})
+	c.sync()
+	c.events = nil
+
+	s.Button(1, true)
+	other.input(&proto.ButtonPressEvent{Detail: 1, Root: root, Event: plainWindow, RootX: 120, RootY: 20, EventX: 20, EventY: 10, SameScreen: true})
+	s.Button(1, false)
+
+	var where proto.InputXIQueryPointerReply
+
+	c.reply(&proto.InputXIQueryPointerRequest{Window: w, Deviceid: xiPointer}, &where)
+	if where.RootX != fp(120) || where.WinY != fp(10) || where.Child != 0 || !where.SameScreen {
+		t.Fatalf("XIQueryPointer %+v", where)
+	}
+
+	c.fail(&proto.InputXIQueryPointerRequest{Window: w, Deviceid: xiKeyboard}, proto.InputBadDevice)
+
+	name := c.atom("Some Property")
+	c.ok(&proto.InputXIChangePropertyRequest{Deviceid: xiPointer, Mode: proto.PropModeReplace, Format: 32, Property: name, Type: proto.AtomCARDINAL, NumItems: 2, Data32: []uint32{7, 9}})
+	c.ok(&proto.InputXIChangePropertyRequest{Deviceid: xiPointer, Mode: proto.PropModeAppend, Format: 32, Property: name, Type: proto.AtomCARDINAL, NumItems: 1, Data32: []uint32{11}})
+	c.fail(&proto.InputXIChangePropertyRequest{Deviceid: xiPointer, Mode: proto.PropModeAppend, Format: 8, Property: name, Type: proto.AtomCARDINAL}, proto.BadMatch)
+
+	var value proto.InputXIGetPropertyReply
+
+	c.reply(&proto.InputXIGetPropertyRequest{Deviceid: xiPointer, Property: name, Offset: 1, Len: 1}, &value)
+	if value.Type != proto.AtomCARDINAL || value.Format != 32 || value.BytesAfter != 4 || !slices.Equal(value.Data32, []uint32{9}) {
+		t.Fatalf("XIGetProperty %+v", value)
+	}
+
+	var names proto.InputXIListPropertiesReply
+
+	c.reply(&proto.InputXIListPropertiesRequest{Deviceid: xiPointer}, &names)
+	if !slices.Equal(names.Properties, []proto.Atom{name}) {
+		t.Fatalf("XIListProperties %+v", names)
+	}
+
+	c.ok(&proto.InputXIDeletePropertyRequest{Deviceid: xiPointer, Property: name})
+	c.reply(&proto.InputXIGetPropertyRequest{Deviceid: xiPointer, Property: name, Len: 4}, &value)
+
+	if value.Type != 0 || value.NumItems != 0 {
+		t.Fatalf("XIGetProperty after a delete %+v", value)
+	}
+
+	var passive proto.InputXIPassiveGrabDeviceReply
+
+	c.reply(&proto.InputXIPassiveGrabDeviceRequest{
+		GrabWindow: root, Detail: 3, Deviceid: xiPointer, GrabType: proto.InputGrabTypeButton, GrabMode: proto.InputGrabMode22Async,
+		PairedDeviceMode: proto.InputGrabMode22Async, Mask: []uint32{proto.InputXIEventMaskButtonPress | proto.InputXIEventMaskButtonRelease}, Modifiers: []uint32{xiAnyMods},
+	}, &passive)
+	if len(passive.Modifiers) != 0 {
+		t.Fatalf("XIPassiveGrabDevice %+v", passive)
+	}
+
+	c.sync()
+	c.events = nil
+
+	s.Button(3, true)
+
+	grab := pointer(120, 20, 0)
+	grab.Detail, grab.Event, grab.Child, grab.EventX, grab.EventY = 3, root, plainWindow, fp(120), fp(20)
+	c.extended(&grab)
+	s.Button(3, false)
+
+	up := proto.InputButtonReleaseEvent(grab)
+	up.ButtonMask = []uint32{8}
+	c.extended(&up)
+	c.ok(&proto.InputXIPassiveUngrabDeviceRequest{GrabWindow: root, Detail: 3, Deviceid: xiPointer, GrabType: proto.InputGrabTypeButton, Modifiers: []uint32{xiAnyMods}})
+
+	s.Button(3, true)
+	s.Button(3, false)
+	c.quiet()
 }

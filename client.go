@@ -31,6 +31,7 @@ type client struct {
 	closeDown    uint8
 	saveSet      []saved
 	fixesVersion uint32
+	xiVersion    uint32
 	wm           *wm
 }
 

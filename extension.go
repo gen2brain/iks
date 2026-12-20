@@ -18,6 +18,8 @@ var extensions = []struct {
 	{proto.ShapeName, proto.ShapeMajorOpcode, proto.ShapeFirstEvent, proto.ShapeFirstError},
 	{proto.RenderName, proto.RenderMajorOpcode, proto.RenderFirstEvent, proto.RenderFirstError},
 	{proto.XFixesName, proto.XFixesMajorOpcode, proto.XFixesFirstEvent, proto.XFixesFirstError},
+	{proto.GenericEventName, proto.GenericEventMajorOpcode, proto.GenericEventFirstEvent, proto.GenericEventFirstError},
+	{proto.InputName, proto.InputMajorOpcode, proto.InputFirstEvent, proto.InputFirstError},
 }
 
 func requestName(opcode, minor uint8) string {
@@ -34,6 +36,10 @@ func requestName(opcode, minor uint8) string {
 		name = proto.RenderRequestName(minor)
 	case proto.XFixesMajorOpcode:
 		name = proto.XFixesRequestName(minor)
+	case proto.GenericEventMajorOpcode:
+		name = proto.GenericEventRequestName(minor)
+	case proto.InputMajorOpcode:
+		name = proto.InputRequestName(minor)
 	default:
 		name = proto.RequestName(opcode)
 	}
@@ -73,9 +79,19 @@ func (c *client) extension(opcode, minor uint8, r *proto.Reader) error {
 		return proto.DispatchRender(c, minor, r, c.w, uint16(c.seq))
 	case proto.XFixesMajorOpcode:
 		return c.fixes(minor, r)
+	case proto.GenericEventMajorOpcode:
+		return proto.DispatchGenericEvent(c, minor, r, c.w, uint16(c.seq))
+	case proto.InputMajorOpcode:
+		if c.s.cfg.XInput2 {
+			return proto.DispatchInput(c, minor, r, c.w, uint16(c.seq))
+		}
 	}
 
 	return bad(proto.BadRequest, 0)
+}
+
+func (s *Server) offers(opcode uint8) bool {
+	return opcode != proto.InputMajorOpcode || s.cfg.XInput2
 }
 
 func (c *client) QueryExtension(q *proto.QueryExtensionRequest) (*proto.QueryExtensionReply, error) {
@@ -84,7 +100,7 @@ func (c *client) QueryExtension(q *proto.QueryExtensionRequest) (*proto.QueryExt
 	}
 
 	for _, e := range extensions {
-		if e.name == q.Name {
+		if e.name == q.Name && c.s.offers(e.opcode) {
 			return &proto.QueryExtensionReply{Present: true, MajorOpcode: e.opcode, FirstEvent: e.firstEvent, FirstError: e.firstError}, nil
 		}
 	}
@@ -95,7 +111,9 @@ func (c *client) QueryExtension(q *proto.QueryExtensionRequest) (*proto.QueryExt
 func (c *client) ListExtensions(q *proto.ListExtensionsRequest) (*proto.ListExtensionsReply, error) {
 	reply := &proto.ListExtensionsReply{}
 	for _, e := range extensions {
-		reply.Names = append(reply.Names, proto.Str{Name: e.name})
+		if c.s.offers(e.opcode) {
+			reply.Names = append(reply.Names, proto.Str{Name: e.name})
+		}
 	}
 
 	return reply, nil

@@ -3,7 +3,10 @@ package proto
 import (
 	"encoding/binary"
 	"fmt"
+	"math/bits"
 )
+
+const EvGeneric = 35
 
 type Error struct {
 	Code uint8
@@ -88,6 +91,17 @@ func (r *Reader) Skip(n int64) { r.take(n) }
 
 func (r *Reader) Align(n int) {
 	r.take(int64((r.pos+n-1)/n*n - r.pos))
+}
+
+func (r *Reader) Mark() int { return r.pos }
+
+func (r *Reader) Limit(start int, n int64) {
+	if r.bad || n < int64(r.pos-start) || n > int64(len(r.b)-start) {
+		r.bad = true
+		return
+	}
+
+	r.pos = start + int(n)
 }
 
 func (r *Reader) Count(n, size int64) int {
@@ -202,6 +216,28 @@ func (w *Writer) EndEvent(start int) {
 		w.Zero(32 - n)
 	}
 }
+
+func (w *Writer) BeginGeneric(extension uint8, kind, seq uint16) int {
+	start := w.Begin()
+	w.B = append(w.B, EvGeneric, extension)
+	w.U16(seq)
+	w.U32(0)
+	w.U16(kind)
+
+	return start
+}
+
+func (w *Writer) EndGeneric(start int) {
+	w.Align(4)
+	w.EndEvent(start)
+	w.Order.PutUint32(w.B[start+4:], uint32((len(w.B)-start-32)/4))
+}
+
+func (w *Writer) PutU16(at int, v uint16) {
+	w.Order.PutUint16(w.B[at:], v)
+}
+
+func popcount(v uint32) int64 { return int64(bits.OnesCount32(v)) }
 
 func (e *Error) Encode(w *Writer, seq uint16, major uint8, minor uint16) {
 	w.Begin()
