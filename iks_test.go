@@ -5265,6 +5265,237 @@ func TestXinerama(t *testing.T) {
 	}
 }
 
+func TestPresent(t *testing.T) {
+	s := New(Config{Width: 40, Height: 30})
+	c := dial(t, s, binary.BigEndian, nil)
+	root := c.setup.Roots[0].Root
+
+	var ext proto.QueryExtensionReply
+
+	c.reply(&proto.QueryExtensionRequest{Name: proto.PresentName}, &ext)
+	if !ext.Present || ext.MajorOpcode != proto.PresentMajorOpcode {
+		t.Fatalf("extension %+v", ext)
+	}
+
+	var version proto.PresentQueryVersionReply
+
+	c.reply(&proto.PresentQueryVersionRequest{MajorVersion: 1, MinorVersion: 4}, &version)
+	if version.MajorVersion != 1 || version.MinorVersion != 2 {
+		t.Fatalf("version %+v", version)
+	}
+
+	c.reply(&proto.PresentQueryVersionRequest{MajorVersion: 1}, &version)
+	if version.MajorVersion != 1 || version.MinorVersion != 0 {
+		t.Fatalf("old version %+v", version)
+	}
+
+	var caps proto.PresentQueryCapabilitiesReply
+
+	c.reply(&proto.PresentQueryCapabilitiesRequest{Target: uint32(root)}, &caps)
+	c.reply(&proto.PresentQueryCapabilitiesRequest{Target: uint32(crtcID)}, &caps)
+	if caps.Capabilities != 0 {
+		t.Fatalf("capabilities %+v", caps)
+	}
+
+	c.fail(&proto.PresentQueryCapabilitiesRequest{Target: 99}, proto.RandRBadCrtc)
+
+	next := func() proto.Event {
+		t.Helper()
+
+		for range 200 {
+			if len(c.events) > 0 {
+				break
+			}
+
+			time.Sleep(5 * time.Millisecond)
+			c.sync()
+		}
+
+		if len(c.events) == 0 {
+			t.Fatal("no event")
+		}
+
+		p := c.events[0]
+		c.events = c.events[1:]
+
+		if p[0] != proto.EvGeneric || p[1] != proto.PresentMajorOpcode {
+			t.Fatalf("event %d of extension %d", p[0], p[1])
+		}
+
+		ev := proto.NewPresentGenericEvent(c.order.Uint16(p[8:]))
+		ev.Decode(proto.NewReader(c.order, p))
+
+		return ev
+	}
+
+	complete := func(kind, mode uint8, w proto.Window, serial uint32, after uint64) uint64 {
+		t.Helper()
+
+		got, ok := next().(*proto.PresentCompleteNotifyEvent)
+		if !ok {
+			t.Fatal("not a CompleteNotify")
+		}
+
+		msc := got.Msc
+		if got.Ust == 0 || msc < after {
+			t.Fatalf("complete at %d (%d), want from %d", msc, got.Ust, after)
+		}
+
+		got.Ust, got.Msc = 0, 0
+		if want := (proto.PresentCompleteNotifyEvent{KindField: kind, Mode: mode, Event: got.Event, Window: w, Serial: serial}); *got != want {
+			t.Fatalf("complete\n got %+v\nwant %+v", *got, want)
+		}
+
+		return msc
+	}
+
+	idle := func(w proto.Window, serial uint32, pm proto.Pixmap, fence proto.SyncFence) {
+		t.Helper()
+
+		got, ok := next().(*proto.PresentIdleNotifyEvent)
+		if !ok {
+			t.Fatal("not an IdleNotify")
+		}
+
+		if want := (proto.PresentIdleNotifyEvent{Event: got.Event, Window: w, Serial: serial, Pixmap: pm, IdleFence: fence}); *got != want {
+			t.Fatalf("idle\n got %+v\nwant %+v", *got, want)
+		}
+	}
+
+	w := c.window(root, 0, 0, 20, 10, 0)
+	other := c.window(root, 20, 0, 5, 5, 0)
+	c.ok(&proto.MapWindowRequest{Window: w})
+
+	fill := func(pm proto.Pixmap, color uint32) {
+		t.Helper()
+
+		g := c.gc(proto.Drawable(pm), proto.GCForeground, proto.CreateGCRequest{Foreground: color})
+		c.ok(&proto.PolyFillRectangleRequest{Drawable: proto.Drawable(pm), Gc: g, Rectangles: []proto.Rectangle{{Width: 20, Height: 10}}})
+		c.ok(&proto.FreeGCRequest{Gc: g})
+	}
+
+	red, blue := proto.Pixmap(c.id()), proto.Pixmap(c.id())
+
+	for pm, color := range map[proto.Pixmap]uint32{red: 0xcc0000, blue: 0x0000cc} {
+		c.ok(&proto.CreatePixmapRequest{Depth: 24, Pid: pm, Drawable: proto.Drawable(root), Width: 20, Height: 10})
+		fill(pm, color)
+	}
+
+	eid, far := proto.PresentEvent(c.id()), proto.PresentEvent(c.id())
+	mask := uint32(proto.PresentEventMaskConfigureNotify | proto.PresentEventMaskCompleteNotify | proto.PresentEventMaskIdleNotify)
+
+	c.fail(&proto.PresentSelectInputRequest{Eid: eid, Window: w, EventMask: 1 << 8}, proto.BadValue)
+	c.fail(&proto.PresentSelectInputRequest{Eid: eid, Window: 99, EventMask: mask}, proto.BadWindow)
+	c.ok(&proto.PresentSelectInputRequest{Eid: eid, Window: w})
+	c.ok(&proto.PresentSelectInputRequest{Eid: eid, Window: w, EventMask: mask})
+	c.fail(&proto.PresentSelectInputRequest{Eid: eid, Window: other, EventMask: mask}, proto.BadMatch)
+	c.ok(&proto.PresentSelectInputRequest{Eid: far, Window: other, EventMask: proto.PresentEventMaskCompleteNotify})
+
+	c.ok(&proto.PresentPixmapRequest{Window: w, Pixmap: red, Serial: 7, Options: proto.PresentOptionAsync})
+	msc := complete(proto.PresentCompleteKindPixmap, proto.PresentCompleteModeCopy, w, 7, 0)
+	idle(w, 7, red, 0)
+
+	if got := c.pixels(proto.Drawable(w), 0, 0, 20, 10); got[0] != 0xcc0000 || got[199] != 0xcc0000 {
+		t.Fatalf("presented %06x %06x", got[0], got[199])
+	}
+
+	update := proto.XFixesRegion(c.id())
+	c.ok(&proto.XFixesQueryVersionRequest{ClientMajorVersion: 6})
+	c.ok(&proto.XFixesCreateRegionRequest{Region: update, Rectangles: []proto.Rectangle{{Width: 5, Height: 5}}})
+
+	c.ok(&proto.PresentPixmapRequest{Window: w, Pixmap: blue, Serial: 8, Update: update, XOff: 2, YOff: 1, Notifies: []proto.PresentNotify{{Window: other, Serial: 80}}})
+	msc = complete(proto.PresentCompleteKindPixmap, proto.PresentCompleteModeCopy, w, 8, msc+1)
+	complete(proto.PresentCompleteKindPixmap, proto.PresentCompleteModeCopy, other, 80, msc)
+	idle(w, 8, blue, 0)
+
+	if got := c.pixels(proto.Drawable(w), 0, 0, 20, 10); got[20+2] != 0x0000cc || got[5*20+6] != 0x0000cc || got[20+1] != 0xcc0000 || got[6*20+6] != 0xcc0000 || got[20+7] != 0xcc0000 {
+		t.Fatalf("update region not kept: %06x", got[:40])
+	}
+
+	wait, done := proto.SyncFence(c.id()), proto.SyncFence(c.id())
+	c.ok(&proto.SyncInitializeRequest{DesiredMajorVersion: 3, DesiredMinorVersion: 1})
+	c.ok(&proto.SyncCreateFenceRequest{Drawable: proto.Drawable(root), Fence: wait})
+	c.ok(&proto.SyncCreateFenceRequest{Drawable: proto.Drawable(root), Fence: done})
+
+	c.ok(&proto.PresentPixmapRequest{Window: w, Pixmap: blue, Serial: 9, WaitFence: wait, IdleFence: done, Options: proto.PresentOptionAsync})
+	c.quiet()
+	c.ok(&proto.SyncTriggerFenceRequest{Fence: wait})
+	complete(proto.PresentCompleteKindPixmap, proto.PresentCompleteModeCopy, w, 9, msc)
+	idle(w, 9, blue, done)
+
+	var fence proto.SyncQueryFenceReply
+
+	c.reply(&proto.SyncQueryFenceRequest{Fence: done}, &fence)
+	if !fence.Triggered {
+		t.Fatal("idle fence not triggered")
+	}
+
+	c.ok(&proto.PresentNotifyMSCRequest{Window: w, Serial: 10, TargetMsc: msc + 4})
+	msc = complete(proto.PresentCompleteKindNotifyMSC, proto.PresentCompleteModeCopy, w, 10, msc+4)
+
+	c.ok(&proto.PresentNotifyMSCRequest{Window: w, Serial: 11, Divisor: 5, Remainder: 3})
+	if msc = complete(proto.PresentCompleteKindNotifyMSC, proto.PresentCompleteModeCopy, w, 11, msc+1); msc%5 != 3 {
+		t.Fatalf("msc %d, want remainder 3 of 5", msc)
+	}
+
+	c.ok(&proto.PresentPixmapRequest{Window: w, Pixmap: red, Serial: 12, TargetMsc: msc + 12})
+	c.ok(&proto.PresentPixmapRequest{Window: w, Pixmap: blue, Serial: 13, TargetMsc: msc + 12})
+	idle(w, 12, red, 0)
+	complete(proto.PresentCompleteKindPixmap, proto.PresentCompleteModeSkip, w, 12, msc+12)
+	complete(proto.PresentCompleteKindPixmap, proto.PresentCompleteModeCopy, w, 13, msc+12)
+	idle(w, 13, blue, 0)
+
+	if got := c.pixels(proto.Drawable(w), 0, 0, 1, 1); got[0] != 0x0000cc {
+		t.Fatalf("after the skipped one %06x", got[0])
+	}
+
+	gone := proto.SyncFence(c.id())
+	c.ok(&proto.SyncCreateFenceRequest{Drawable: proto.Drawable(root), Fence: gone})
+	c.ok(&proto.PresentPixmapRequest{Window: w, Pixmap: red, Serial: 16, WaitFence: gone, Options: proto.PresentOptionAsync})
+	c.quiet()
+	c.ok(&proto.SyncDestroyFenceRequest{Fence: gone})
+	complete(proto.PresentCompleteKindPixmap, proto.PresentCompleteModeCopy, w, 16, msc)
+	idle(w, 16, red, 0)
+
+	c.ok(&proto.ConfigureWindowRequest{Window: w, ValueMask: proto.ConfigWindowWidth, Width: 12})
+
+	got, ok := next().(*proto.PresentConfigureNotifyEvent)
+	if want := (proto.PresentConfigureNotifyEvent{Event: eid, Window: w, Width: 12, Height: 10, PixmapWidth: 12, PixmapHeight: 10}); !ok || *got != want {
+		t.Fatalf("configure %+v, want %+v", got, want)
+	}
+
+	bitmap := proto.Pixmap(c.id())
+	c.ok(&proto.CreatePixmapRequest{Depth: 1, Pid: bitmap, Drawable: proto.Drawable(root), Width: 4, Height: 4})
+
+	c.fail(&proto.PresentPixmapRequest{Window: w, Pixmap: bitmap}, proto.BadMatch)
+	c.fail(&proto.PresentPixmapRequest{Window: w, Pixmap: proto.Pixmap(w)}, proto.BadPixmap)
+	c.fail(&proto.PresentPixmapRequest{Window: w, Pixmap: red, Update: 99}, proto.XFixesBadRegion)
+	c.fail(&proto.PresentPixmapRequest{Window: w, Pixmap: red, TargetCrtc: 99}, proto.RandRBadCrtc)
+	c.fail(&proto.PresentPixmapRequest{Window: w, Pixmap: red, IdleFence: 99}, proto.SyncBadFence)
+	c.fail(&proto.PresentPixmapRequest{Window: w, Pixmap: red, Options: 1 << 9}, proto.BadValue)
+	c.fail(&proto.PresentPixmapRequest{Window: w, Pixmap: red, Remainder: 1}, proto.BadValue)
+	c.fail(&proto.PresentPixmapRequest{Window: w, Pixmap: red, Notifies: []proto.PresentNotify{{Window: 99}}}, proto.BadWindow)
+	c.fail(&proto.PresentNotifyMSCRequest{Window: w, Divisor: 2, Remainder: 2}, proto.BadValue)
+
+	c.ok(&proto.PresentPixmapRequest{Window: w, Pixmap: red, Serial: 14, TargetMsc: msc + 100000, Notifies: []proto.PresentNotify{{Window: other, Serial: 81}}})
+	c.ok(&proto.PresentPixmapRequest{Window: other, Pixmap: red, Serial: 15, TargetMsc: 1 << 62})
+	c.ok(&proto.FreePixmapRequest{Pixmap: red})
+	c.ok(&proto.DestroyWindowRequest{Window: other})
+	c.ok(&proto.PresentSelectInputRequest{Eid: far, Window: w, EventMask: mask})
+	c.ok(&proto.PresentSelectInputRequest{Eid: far, Window: w})
+	c.ok(&proto.DestroyWindowRequest{Window: w})
+	c.fail(&proto.PresentSelectInputRequest{Eid: eid, Window: w, EventMask: mask}, proto.BadWindow)
+	c.quiet()
+
+	s.mu.Lock()
+	left := len(s.pres.jobs) + len(s.pres.events)
+	s.mu.Unlock()
+
+	if left != 0 {
+		t.Fatalf("%d presents left", left)
+	}
+}
+
 func TestDPMS(t *testing.T) {
 	s := New(Config{Width: 20, Height: 20})
 	c := dial(t, s, binary.BigEndian, nil)

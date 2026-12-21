@@ -345,6 +345,14 @@ func (s *Server) destroyAlarm(a *syncAlarm) {
 	delete(s.res, uint32(a.id))
 }
 
+func (s *Server) triggerFence(f *syncFence) {
+	f.triggered = true
+
+	for _, a := range slices.Clone(f.awaits) {
+		s.endAwait(a)
+	}
+}
+
 func (s *Server) destroyFence(f *syncFence) {
 	f.gone = true
 
@@ -793,11 +801,8 @@ func (c *client) SyncTriggerFence(q *proto.SyncTriggerFenceRequest) error {
 		return err
 	}
 
-	f.triggered = true
-
-	for _, a := range slices.Clone(f.awaits) {
-		c.s.endAwait(a)
-	}
+	c.s.triggerFence(f)
+	c.s.presentRun()
 
 	return nil
 }
@@ -824,6 +829,7 @@ func (c *client) SyncDestroyFence(q *proto.SyncDestroyFenceRequest) error {
 	}
 
 	c.s.destroyFence(f)
+	c.s.presentRun()
 
 	return nil
 }

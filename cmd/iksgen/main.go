@@ -104,6 +104,7 @@ type gen struct {
 	prefixes map[string]string
 	xname    string
 	main     bool
+	skip     []string
 	major    int
 	evBase   int
 	errBase  int
@@ -176,6 +177,7 @@ func main() {
 	event := flag.Int("event", 0, "first event of the extension")
 	fail := flag.Int("error", 0, "first error of the extension")
 	flag.Var(&imported, "import", "XML file whose types are needed (repeatable)")
+	skip := flag.String("skip", "", "requests to leave out, separated by commas")
 	flag.Parse()
 
 	if flag.NArg() != 1 || *output == "" {
@@ -196,6 +198,10 @@ func main() {
 	g.out.Reset()
 	g.requests, g.events, g.generics, g.subs = nil, nil, nil, nil
 	g.main = true
+
+	if *skip != "" {
+		g.skip = strings.Split(*skip, ",")
+	}
 
 	root := g.load(flag.Arg(0))
 
@@ -241,6 +247,7 @@ func (g *gen) prims() {
 	add("INT16", "int16", "U16", 2, false, false)
 	add("CARD32", "uint32", "U32", 4, false, false)
 	add("INT32", "int32", "U32", 4, false, false)
+	add("CARD64", "uint64", "U64", 8, false, false)
 }
 
 func goType(name string) string {
@@ -327,7 +334,7 @@ func (g *gen) top(n *node) {
 		g.register(n.attr("name"), &typ{goName: name, size: 32, fixed: true, isUnion: true})
 		g.p("type %s [32]byte\n\n", name)
 	case "event":
-		if n.attr("name") == "GeGeneric" {
+		if n.attr("name") == "GeGeneric" || n.attr("name") == "Generic" {
 			return
 		}
 
@@ -365,6 +372,10 @@ func (g *gen) top(n *node) {
 			g.p("const Bad%s = %s\n\n", n.attr("name"), n.attr("number"))
 		}
 	case "request":
+		if slices.Contains(g.skip, n.attr("name")) {
+			return
+		}
+
 		m := message{name: g.prefix + n.attr("name"), number: n.attr("opcode"), items: g.items(n)}
 
 		for i := range n.Children {
@@ -461,7 +472,7 @@ func (g *gen) items(n *node) []item {
 		switch c.tag() {
 		case "field", "exprfield":
 			name := c.attr("name")
-			if n.tag() == "request" && (name == "minor" || name == "opcode") {
+			if n.tag() == "request" && (name == "minor" || name == "opcode") || n.attr("xge") == "true" && name == "kind" {
 				name += "_field"
 			}
 
@@ -821,7 +832,7 @@ func conv(t *typ, src string) string {
 	switch {
 	case t.goName == "bool":
 		return src + " != 0"
-	case t.goName == "uint8" || t.goName == "uint16" || t.goName == "uint32":
+	case t.goName == "uint8" || t.goName == "uint16" || t.goName == "uint32" || t.goName == "uint64":
 		return src
 	}
 
@@ -829,7 +840,7 @@ func conv(t *typ, src string) string {
 }
 
 func unconv(t *typ, src string) string {
-	unsigned := map[string]string{"U8": "uint8", "U16": "uint16", "U32": "uint32"}[t.read]
+	unsigned := map[string]string{"U8": "uint8", "U16": "uint16", "U32": "uint32", "U64": "uint64"}[t.read]
 	if t.goName == unsigned {
 		return src
 	}

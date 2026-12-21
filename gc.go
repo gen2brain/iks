@@ -584,6 +584,8 @@ func (s *Server) drop(id uint32) {
 		s.destroyFence(r)
 	case *damage:
 		s.destroyDamage(r)
+	case *presentEvent:
+		s.destroyPresentEvent(r)
 	}
 
 	delete(s.res, id)

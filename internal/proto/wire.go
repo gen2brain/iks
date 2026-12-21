@@ -83,6 +83,14 @@ func (r *Reader) U32() uint32 {
 	return 0
 }
 
+func (r *Reader) U64() uint64 {
+	if p := r.take(8); p != nil {
+		return r.Order.Uint64(p)
+	}
+
+	return 0
+}
+
 func (r *Reader) Bytes(n int64) []byte { return r.take(n) }
 
 func (r *Reader) String(n int64) string { return string(r.take(n)) }
@@ -128,6 +136,8 @@ func (w *Writer) U8(v uint8) { w.B = append(w.B, v) }
 func (w *Writer) U16(v uint16) { w.B = w.Order.AppendUint16(w.B, v) }
 
 func (w *Writer) U32(v uint32) { w.B = w.Order.AppendUint32(w.B, v) }
+
+func (w *Writer) U64(v uint64) { w.B = w.Order.AppendUint64(w.B, v) }
 
 func (w *Writer) Bool(v bool) {
 	if v {

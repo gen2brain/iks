@@ -97,6 +97,7 @@ type Server struct {
 	stores       []*window
 	soiled       []*canvas
 	damages      []*damage
+	pres         presentState
 	overlay      *window
 	overlayUsers []*client
 	dpms         dpmsState
@@ -223,6 +224,10 @@ func (s *Server) Close() {
 
 	if s.sync.timer != nil {
 		s.sync.timer.Stop()
+	}
+
+	if s.pres.timer != nil {
+		s.pres.timer.Stop()
 	}
 
 	if s.screenSaver.timer != nil {
@@ -685,6 +690,8 @@ func (s *Server) release(c *client) {
 			s.drop(id)
 		}
 	}
+
+	s.presentRun()
 
 	s.clients[c.base>>idShift] = nil
 }

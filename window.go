@@ -656,6 +656,7 @@ func (s *Server) destroyTree(w *window) {
 	s.unwatch(nil, w)
 	s.unstore(w)
 	s.undamage(w)
+	s.unpresent(w)
 
 	if w == s.overlay {
 		s.overlay, s.overlayUsers = nil, nil
@@ -1170,6 +1171,8 @@ func (c *client) ConfigureWindow(q *proto.ConfigureWindowRequest) error {
 			BorderWidth: w.border, OverrideRedirect: w.attr.overrideRedirect,
 		}
 	})
+
+	s.presentConfigure(w)
 
 	if dw != 0 || dh != 0 {
 		s.resizeChildren(w, dx, dy, dw, dh)
