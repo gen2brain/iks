@@ -3322,6 +3322,22 @@ func TestWindowManager(t *testing.T) {
 		t.Fatalf("title pixel %06x", got[0])
 	}
 
+	c.ok(&proto.ChangePropertyRequest{Window: w, Property: c.atom("_NET_WM_NAME"), Type: c.atom("UTF8_STRING"), Format: 8, DataLen: 3, Data: []byte{0xe2, 0x80, 0x94}})
+
+	rows := map[int]int{}
+
+	for i, px := range c.pixels(proto.Drawable(root), wmCascade, wmCascade, 16, wmTitle) {
+		if px == wmText {
+			rows[i/16]++
+		}
+	}
+
+	if len(rows) != 1 {
+		t.Fatalf("a dash in the title covers rows %v", rows)
+	}
+
+	c.ok(&proto.DeletePropertyRequest{Window: w, Property: c.atom("_NET_WM_NAME")})
+
 	var extents proto.GetPropertyReply
 
 	c.reply(&proto.GetPropertyRequest{Window: w, Property: c.atom("_NET_FRAME_EXTENTS"), Type: proto.AtomCARDINAL, LongLength: 4}, &extents)

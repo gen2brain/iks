@@ -336,6 +336,14 @@ func (s *Server) defaultFont() *font {
 	return s.fixed
 }
 
+func (s *Server) titleFont() *font {
+	if s.wide == nil {
+		s.wide, _ = s.loadFont(fontName{file: "6x13", last: 0xffff})
+	}
+
+	return s.wide
+}
+
 func (s *Server) font(id proto.Font) (*font, error) {
 	if f, ok := s.res[uint32(id)].(*font); ok {
 		return f, nil

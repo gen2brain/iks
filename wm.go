@@ -1412,7 +1412,7 @@ func (m *wm) paint() {
 		p.fg = wmText
 		p.clip = p.clip.intersect(rectRegion(rect{f.icon.ox + 4, f.icon.oy, f.icon.ox + wmIconWidth - 4, f.icon.oy + wmTitle}))
 
-		font := s.defaultFont()
+		font := s.titleFont()
 		p.text(font, 4, (wmTitle+int(font.face.ascent)-int(font.face.descent))/2, f.title)
 	}
 
@@ -1460,7 +1460,7 @@ func (m *wm) paint() {
 		p.clip = p.clip.intersect(rectRegion(rect{f.win.ox + l, f.win.oy, f.win.ox + minimizing.x0 - 4, f.win.oy + t}))
 		p.bounded = false
 
-		font := s.defaultFont()
+		font := s.titleFont()
 		p.text(font, l+4, (t+int(font.face.ascent)-int(font.face.descent))/2, f.title)
 	}
 }

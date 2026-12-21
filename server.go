@@ -113,6 +113,7 @@ type Server struct {
 	faces        map[string]*face
 	fontList     []fontName
 	fixed        *font
+	wide         *font
 	keys         keyboard
 	mouse        pointerControl
 	in           inputState
