@@ -2454,6 +2454,23 @@ func TestOutput(t *testing.T) {
 	if !drain() || s.Cursor() != arrow {
 		t.Fatal("the default cursor did not come back")
 	}
+
+	before := s.Windows()
+	extra := c.window(root, 0, 0, 10, 10, 0)
+	c.ok(&proto.MapWindowRequest{Window: extra})
+	c.ok(&proto.MapWindowRequest{Window: c.window(extra, 0, 0, 5, 5, 0)})
+	c.sync()
+
+	if got := s.Windows(); got != before+1 {
+		t.Fatalf("%d windows after one more was mapped on %d", got, before)
+	}
+
+	c.ok(&proto.UnmapWindowRequest{Window: extra})
+	c.sync()
+
+	if got := s.Windows(); got != before || !drain() {
+		t.Fatalf("%d windows after it was unmapped again, %d before", got, before)
+	}
 }
 
 func TestShape(t *testing.T) {

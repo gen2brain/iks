@@ -247,6 +247,21 @@ func (s *Server) Frame(f func(pix []uint32, width, height int, damage image.Rect
 	f(s.fb.pix, s.fb.width, s.fb.height, image.Rect(d.x0, d.y0, d.x1, d.y1))
 }
 
+func (s *Server) Windows() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	n := 0
+
+	for _, w := range s.root.children {
+		if w.mapped && w != s.overlay {
+			n++
+		}
+	}
+
+	return n
+}
+
 func (s *Server) Pointer() (x, y int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
