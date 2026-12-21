@@ -2,6 +2,7 @@ package iks
 
 import (
 	"slices"
+	"time"
 
 	"github.com/gen2brain/iks/internal/proto"
 )
@@ -19,6 +20,64 @@ type cursor struct {
 	shape  *CursorImage
 	name   proto.Atom
 	serial uint32
+	frames []cursorFrame
+}
+
+type cursorFrame struct {
+	cu    *cursor
+	delay time.Duration
+}
+
+type cursorAnim struct {
+	frame int
+	turn  int
+	timer *time.Timer
+}
+
+const minCursorDelay = 10 * time.Millisecond
+
+func (s *Server) displayed() *cursor {
+	cu := s.currentCursor()
+	if len(cu.frames) == 0 {
+		return cu
+	}
+
+	if cu != s.shown {
+		return cu.frames[0].cu
+	}
+
+	return cu.frames[s.anim.frame%len(cu.frames)].cu
+}
+
+func (s *Server) animate(cu *cursor) {
+	an := &s.anim
+	an.frame = 0
+	an.turn++
+
+	if an.timer != nil {
+		an.timer.Stop()
+		an.timer = nil
+	}
+
+	if cu != nil && len(cu.frames) > 1 {
+		s.nextFrame(cu, an.turn)
+	}
+}
+
+func (s *Server) nextFrame(cu *cursor, turn int) {
+	an := &s.anim
+
+	an.timer = time.AfterFunc(max(cu.frames[an.frame].delay, minCursorDelay), func() {
+		s.locked("cursor animation", func() {
+			if s.closed || an.turn != turn || s.shown != cu {
+				return
+			}
+
+			an.frame = (an.frame + 1) % len(cu.frames)
+			s.signal()
+			s.nextFrame(cu, turn)
+		})
+	})
 }
 
 const maxCursorSide = 1024
@@ -257,6 +316,7 @@ func (s *Server) currentCursor() *cursor {
 func (s *Server) refreshCursor() {
 	if cu := s.currentCursor(); cu != s.shown {
 		s.shown = cu
+		s.animate(cu)
 		s.cursorNotify(cu)
 		s.signal()
 	}
@@ -270,7 +330,7 @@ func (s *Server) Cursor() *CursorImage {
 		return hiddenCursor
 	}
 
-	cu := s.currentCursor()
+	cu := s.displayed()
 	if cu.shape == nil {
 		cu.shape = &CursorImage{Pix: cu.image(), Width: cu.width, Height: cu.height, HotX: cu.hotX, HotY: cu.hotY}
 	}

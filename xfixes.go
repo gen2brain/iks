@@ -201,11 +201,11 @@ func (c *client) XFixesSelectCursorInput(q *proto.XFixesSelectCursorInputRequest
 
 func (c *client) XFixesGetCursorImageAndName(q *proto.XFixesGetCursorImageAndNameRequest) (*proto.XFixesGetCursorImageAndNameReply, error) {
 	s := c.s
-	cu := s.currentCursor()
+	cu, frame := s.currentCursor(), s.displayed()
 
 	reply := &proto.XFixesGetCursorImageAndNameReply{
-		X: s.pointer.x, Y: s.pointer.y, Width: uint16(cu.width), Height: uint16(cu.height), Xhot: uint16(cu.hotX), Yhot: uint16(cu.hotY),
-		CursorSerial: s.serial(cu), CursorAtom: cu.name, CursorImage: cu.image(),
+		X: s.pointer.x, Y: s.pointer.y, Width: uint16(frame.width), Height: uint16(frame.height), Xhot: uint16(frame.hotX), Yhot: uint16(frame.hotY),
+		CursorSerial: s.serial(cu), CursorAtom: cu.name, CursorImage: frame.image(),
 	}
 
 	if cu.name != proto.AtomNone {

@@ -121,6 +121,7 @@ type Server struct {
 	updates      chan struct{}
 	arrow        *cursor
 	shown        *cursor
+	anim         cursorAnim
 }
 
 func New(cfg Config) *Server {
@@ -225,6 +226,10 @@ func (s *Server) Close() {
 
 	if s.screenSaver.timer != nil {
 		s.screenSaver.timer.Stop()
+	}
+
+	if s.anim.timer != nil {
+		s.anim.timer.Stop()
 	}
 
 	for _, c := range s.clients {

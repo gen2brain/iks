@@ -2758,6 +2758,47 @@ func TestRender(t *testing.T) {
 		t.Fatalf("cursor %+v", cu)
 	}
 
+	c.ok(&proto.RenderCompositeRequest{Op: proto.RenderPictOpSrc, Src: solid(proto.RenderColor{Blue: 0xffff, Alpha: 0xffff}), Dst: argbPic, Width: 4, Height: 2})
+
+	second, spinner, nested := proto.Cursor(c.id()), proto.Cursor(c.id()), proto.Cursor(c.id())
+	c.ok(&proto.RenderCreateCursorRequest{Cid: second, Source: argbPic})
+	c.fail(&proto.RenderCreateAnimCursorRequest{Cid: spinner}, proto.BadValue)
+	c.ok(&proto.RenderCreateAnimCursorRequest{Cid: spinner, Cursors: []proto.RenderAnimcursorelt{{Cursor: pointer, Delay: 20}, {Cursor: second, Delay: 20}}})
+	c.fail(&proto.RenderCreateAnimCursorRequest{Cid: nested, Cursors: []proto.RenderAnimcursorelt{{Cursor: spinner, Delay: 20}}}, proto.BadMatch)
+	c.ok(&proto.FreeCursorRequest{Cursor: second})
+	c.ok(&proto.ChangeWindowAttributesRequest{Window: w, ValueMask: proto.CWCursor, Cursor: spinner})
+	c.sync()
+
+	seen := map[uint32]int{}
+	for range s.Updates() {
+		cu := s.Cursor()
+		if seen[cu.Pix[0]]++; len(seen) == 2 && seen[0x80800000] > 1 {
+			break
+		}
+	}
+
+	if seen[0xff0000ff] == 0 || len(seen) != 2 {
+		t.Fatalf("animated cursor frames %x", seen)
+	}
+
+	var (
+		fixes proto.XFixesQueryVersionReply
+		shape proto.XFixesGetCursorImageReply
+	)
+
+	c.reply(&proto.XFixesQueryVersionRequest{ClientMajorVersion: 5}, &fixes)
+	c.reply(&proto.XFixesGetCursorImageRequest{}, &shape)
+	if shape.Width != 4 || shape.Height != 2 || seen[shape.CursorImage[0]] == 0 {
+		t.Fatalf("GetCursorImage %+v", shape)
+	}
+
+	c.ok(&proto.ChangeWindowAttributesRequest{Window: w, ValueMask: proto.CWCursor, Cursor: pointer})
+	c.sync()
+
+	if cu := s.Cursor(); cu.Pix[0] != 0x80800000 || s.anim.timer != nil {
+		t.Fatalf("cursor after the animation %+v", cu)
+	}
+
 	c.ok(&proto.DestroyWindowRequest{Window: w})
 	c.fail(&proto.RenderFreePictureRequest{Picture: winPic}, proto.RenderBadPicture)
 }

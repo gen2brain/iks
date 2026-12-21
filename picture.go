@@ -3,6 +3,7 @@ package iks
 import (
 	"math"
 	"slices"
+	"time"
 
 	"github.com/gen2brain/iks/internal/proto"
 )
@@ -388,21 +389,23 @@ func (c *client) RenderCreateAnimCursor(q *proto.RenderCreateAnimCursorRequest) 
 		return bad(proto.BadValue, 0)
 	}
 
-	var first *cursor
+	frames := make([]cursorFrame, 0, len(q.Cursors))
 
-	for i, e := range q.Cursors {
+	for _, e := range q.Cursors {
 		cu, err := s.cursor(e.Cursor)
 		if err != nil {
 			return err
 		}
 
-		if i == 0 {
-			first = cu
+		if len(cu.frames) != 0 {
+			return bad(proto.BadMatch, 0)
 		}
+
+		frames = append(frames, cursorFrame{cu, time.Duration(e.Delay) * time.Millisecond})
 	}
 
-	cu := *first
-	cu.id, cu.shape, cu.name, cu.serial = q.Cid, nil, proto.AtomNone, 0
+	cu := *frames[0].cu
+	cu.id, cu.shape, cu.name, cu.serial, cu.frames = q.Cid, nil, proto.AtomNone, 0, frames
 	s.res[uint32(cu.id)] = &cu
 
 	return nil
