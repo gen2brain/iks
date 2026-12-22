@@ -44,10 +44,10 @@ func resourceBytes(r any) (bytes, refs uint32) {
 	switch r := r.(type) {
 	case *window:
 		if r.store != nil {
-			return uint32(min(4*len(r.store.pix), 1<<31)), 1
+			return uint32(min(4*uint64(len(r.store.pix)), 1<<31)), 1
 		}
 	case *pixmap:
-		return uint32(min(4*len(r.pix), 1<<31)), uint32(r.refs)
+		return uint32(min(4*uint64(len(r.pix)), 1<<31)), uint32(r.refs)
 	}
 
 	return 0, 1
