@@ -48,7 +48,7 @@ func (c *client) PutImage(q *proto.PutImageRequest) error {
 		return bad(proto.BadValue, uint32(q.Format))
 	}
 
-	if len(q.Data) < stride*height*planes {
+	if int64(len(q.Data)) < int64(stride)*int64(height)*int64(planes) {
 		return proto.ErrLength
 	}
 
