@@ -3,7 +3,7 @@
 `iks` is an X11 server in pure Go. No CGo, no dependencies.
 
 It has no display of its own: the program that embeds it hands in connections, shows the screen and feeds in
-the input. That is what SSH X11 forwarding needs on machines without an X server.
+the input.
 
 ### Usage
 
