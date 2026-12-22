@@ -5433,10 +5433,17 @@ func TestPresent(t *testing.T) {
 	c.ok(&proto.PresentNotifyMSCRequest{Window: w, Serial: 10, TargetMsc: msc + 4})
 	msc = complete(proto.PresentCompleteKindNotifyMSC, proto.PresentCompleteModeCopy, w, 10, msc+4)
 
-	c.ok(&proto.PresentNotifyMSCRequest{Window: w, Serial: 11, Divisor: 5, Remainder: 3})
-	if msc = complete(proto.PresentCompleteKindNotifyMSC, proto.PresentCompleteModeCopy, w, 11, msc+1); msc%5 != 3 {
-		t.Fatalf("msc %d, want remainder 3 of 5", msc)
+	for _, tc := range []struct{ target, now, divisor, remainder, want uint64 }{
+		{20, 7, 5, 3, 20}, {0, 7, 0, 0, 8}, {0, 7, 5, 3, 8}, {0, 8, 5, 3, 13}, {0, 9, 5, 3, 13}, {4, 9, 5, 0, 10},
+	} {
+		if got := presentTarget(tc.target, tc.now, tc.divisor, tc.remainder, 0); got != tc.want {
+			t.Fatalf("target %d at %d with %d/%d: %d, want %d", tc.target, tc.now, tc.remainder, tc.divisor, got, tc.want)
+		}
 	}
+
+	due := presentTarget(0, msc, 5, 3, 0)
+	c.ok(&proto.PresentNotifyMSCRequest{Window: w, Serial: 11, Divisor: 5, Remainder: 3})
+	msc = complete(proto.PresentCompleteKindNotifyMSC, proto.PresentCompleteModeCopy, w, 11, due)
 
 	c.ok(&proto.PresentPixmapRequest{Window: w, Pixmap: red, Serial: 12, TargetMsc: msc + 12})
 	c.ok(&proto.PresentPixmapRequest{Window: w, Pixmap: blue, Serial: 13, TargetMsc: msc + 12})
