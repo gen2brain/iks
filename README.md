@@ -1,4 +1,6 @@
 ## iks
+[![Status](https://github.com/gen2brain/iks/actions/workflows/test.yml/badge.svg)](https://github.com/gen2brain/iks/actions)
+[![Go Reference](https://pkg.go.dev/badge/github.com/gen2brain/iks.svg)](https://pkg.go.dev/github.com/gen2brain/iks)
 
 `iks` is an X11 server in pure Go. No CGo, no dependencies.
 
