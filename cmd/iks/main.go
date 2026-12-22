@@ -207,7 +207,7 @@ func main() {
 
 	if *png != "" {
 		dump := make(chan os.Signal, 1)
-		signal.Notify(dump, syscall.SIGUSR1)
+		notifyShot(dump)
 
 		go func() {
 			for range dump {
